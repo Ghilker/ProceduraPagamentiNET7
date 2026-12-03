@@ -78,9 +78,10 @@ namespace ProcedureNet7
         }
 
         internal (string Text, string? Warning)[] Read(byte[] pdf, int pageCount,
-            Func<(string Text, string? Warning)[]> recognize, out bool reused)
+            Func<(string Text, string? Warning)[]> recognize, out bool reused, CancellationToken cancellation = default)
         {
             reused = false;
+            cancellation.ThrowIfCancellationRequested();
             var hashes = new byte[64];
             _configuration.CopyTo(hashes, 0);
             SHA256.HashData(pdf, hashes.AsSpan(32));
@@ -97,7 +98,7 @@ namespace ProcedureNet7
 
             // A fresh process can join an in-flight transcription of these exact bytes.
             // Other PDFs proceed independently and acquire their normal rendering slots.
-            using var mutex = TryLock(token);
+            using var mutex = TryLock(token, cancellation);
             if (mutex == null) return recognize();
             try
             {
@@ -115,13 +116,23 @@ namespace ProcedureNet7
             finally { mutex.ReleaseMutex(); }
         }
 
-        private static Mutex? TryLock(string token)
+        private static Mutex? TryLock(string token, CancellationToken cancellation)
         {
             Mutex? mutex = null;
             try
             {
                 mutex = new Mutex(false, @"Local\ProcedureNet7-DomicilioOCR-" + token);
-                if (mutex.WaitOne(TimeSpan.FromMinutes(5))) return mutex;
+                var timeout = TimeSpan.FromMinutes(5);
+                if (!cancellation.CanBeCanceled)
+                {
+                    if (mutex.WaitOne(timeout)) return mutex;
+                }
+                else
+                {
+                    int index = WaitHandle.WaitAny(new WaitHandle[] { mutex, cancellation.WaitHandle }, timeout);
+                    if (index == 0) return mutex;
+                    if (index == 1) { mutex.Dispose(); cancellation.ThrowIfCancellationRequested(); }
+                }
             }
             catch (AbandonedMutexException) { return mutex; }
             catch (Exception ex) when (IsCacheError(ex)) { }

@@ -262,6 +262,9 @@ namespace ProcedureNet7
                             FormVerifica formVerifica = new FormVerifica(this);
                             ShowFormInPanel(formVerifica);
                             break;
+                        case ProcedureVerifiche.VerificaSerbencoWebDaExcel:
+                            ShowFormInPanel(new FormVerificaSerbencoWebDaExcel(this));
+                            break;
                         case ProcedureVerifiche.ElaborazioneFileUni:
                             FormElaborazioneFileUni formElaborazioneFileUni = new FormElaborazioneFileUni(this);
                             ShowFormInPanel(formElaborazioneFileUni);
@@ -313,7 +316,7 @@ namespace ProcedureNet7
                 throw new ArgumentNullException(nameof(runProcedure));
             }
 
-            if (backgroundWorker.IsBusy || drosoBusy)
+            if (backgroundWorker.IsBusy || procedureBusy)
             {
                 Logger.LogWarning(null, "Attendere che la procedura finisca!");
                 return;
@@ -322,12 +325,14 @@ namespace ProcedureNet7
             backgroundWorker.RunWorkerAsync(runProcedure);
         }
 
-        private bool drosoBusy;
-        public void SetDrosoBusy(bool busy)
+        private bool procedureBusy;
+        public void SetDrosoBusy(bool busy) => SetProcedureBusy(busy);
+
+        internal void SetProcedureBusy(bool busy)
         {
-            if (busy && (drosoBusy || backgroundWorker.IsBusy || _backgroundWorker?.IsBusy == true))
+            if (busy && (procedureBusy || backgroundWorker.IsBusy || _backgroundWorker?.IsBusy == true))
                 throw new InvalidOperationException("Attendere il termine della procedura in corso.");
-            drosoBusy = busy;
+            procedureBusy = busy;
             procedureSelect.Enabled = !busy;
             connectionPanel.Enabled = !busy;
         }
@@ -405,6 +410,8 @@ namespace ProcedureNet7
             ControlloDomicili,
             [ProcedureCategory("Verifiche", "Programmatore")]
             LavorazioneAutomaticaDomicilio,
+            [ProcedureCategory("Verifiche", "Programmatore")]
+            VerificaSerbencoWebDaExcel,
         }
 
     }

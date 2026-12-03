@@ -1,0 +1,31 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net8.0</TargetFramework>
+    <AssemblyName>DomicilioAutomationWorker</AssemblyName>
+    <RootNamespace>DomicilioAutomationWorker</RootNamespace>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>disable</ImplicitUsings>
+    <DefineConstants>$(DefineConstants);DOMICILIO_AUTOMATION</DefineConstants>
+    <EnableDefaultCompileItems>false</EnableDefaultCompileItems>
+    <GenerateAssemblyInfo>false</GenerateAssemblyInfo>
+    <GenerateTargetFrameworkAttribute>false</GenerateTargetFrameworkAttribute>
+    <GenerateRuntimeConfigurationFiles>false</GenerateRuntimeConfigurationFiles>
+    <GenerateDependencyFile>false</GenerateDependencyFile>
+    <UseAppHost>false</UseAppHost>
+    <RuntimeAssemblies Condition="'$(RuntimeAssemblies)' == ''">$(MSBuildThisFileDirectory)..\..\Runtime\DomicilioAutomation</RuntimeAssemblies>
+  </PropertyGroup>
+  <Target Name="ValidateRuntimeReferences" BeforeTargets="PrepareForBuild">
+    <Error Condition="!Exists('$(RuntimeAssemblies)\Dirstudio.Controllers.dll')" Text="Specificare RuntimeAssemblies con il pacchetto completo del worker da aggiornare." />
+  </Target>
+  <ItemGroup>
+    <FrameworkReference Include="Microsoft.AspNetCore.App" />
+    <Compile Include="Program.cs;BackendServices.cs;Backend\**\*.cs;Generated\*.cs" />
+    <Compile Include="..\..\Shared\DomicilioAutomationContracts.cs" Link="Shared/DomicilioAutomationContracts.cs" />
+    <Compile Include="..\..\Shared\DomicilioAutomationSnapshot.cs" Link="Shared/DomicilioAutomationSnapshot.cs" />
+    <Compile Include="..\..\Shared\DomicilioAutomationCorrectionPatch.cs" Link="Shared/DomicilioAutomationCorrectionPatch.cs" />
+    <Reference Include="$(RuntimeAssemblies)\*.dll" Exclude="$(RuntimeAssemblies)\DomicilioAutomationWorker.dll">
+      <Private>false</Private>
+    </Reference>
+  </ItemGroup>
+</Project>

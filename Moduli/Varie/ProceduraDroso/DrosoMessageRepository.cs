@@ -16,15 +16,17 @@ namespace ProcedureNet7
 
     internal static class DrosoMessageRepository
     {
-        public const string MessageText = "#DA SCRIVERE#";
+        public const string MessageText = "Il documento caricato contiene più tipologie di documento nello stesso file. " +
+            "Carica separatamente ciascun documento nella sezione corrispondente. " +
+            "Il fronte e il retro dello stesso documento possono essere inseriti nello stesso file.";
 
-        public static async Task SendRejectedAsync(SqlConnection connection, DrosoSession session,
+        public static async Task SendNotificationsAsync(SqlConnection connection, DrosoSession session,
             IProgress<string> progress, CancellationToken cancellation)
         {
             cancellation.ThrowIfCancellationRequested();
             if (!session.Documents.Any(document => UnavailableReason(session, document) is null))
             {
-                await SendOutcomesAsync(session, () => throw new InvalidOperationException("Nessun rifiuto notificabile."),
+                await SendOutcomesAsync(session, () => throw new InvalidOperationException("Nessun esito notificabile."),
                     progress, cancellation);
                 return;
             }
@@ -99,7 +101,7 @@ namespace ProcedureNet7
                         if (pending.Count > 0)
                         {
                             cancellation.ThrowIfCancellationRequested();
-                            transaction.InsertMessage(pending[0].CodiceFiscale.Trim(), MessageText);
+                            transaction.InsertMessage(pending[0].CodiceFiscale.Trim(), BuildMessage(pending));
                             cancellation.ThrowIfCancellationRequested();
                             sentAt = await transaction.MarkSentAsync(pending, cancellation);
                         }
@@ -112,18 +114,18 @@ namespace ProcedureNet7
                             var guard = guards[Identity(document)];
                             if (!guard.Matches)
                             {
-                                document.MessageUpdateNote = "Allegato, stato o flag cambiato dopo il rifiuto: messaggio non inviato.";
+                                document.MessageUpdateNote = "Allegato, stato o flag cambiato: messaggio non inviato.";
                                 skipped++;
                             }
                             else if (guard.AlreadySent)
                             {
-                                document.MessageUpdateNote = "Messaggio già inviato per questo rifiuto: nessun reinvio.";
+                                document.MessageUpdateNote = "Messaggio già inviato per questo esito: nessun reinvio.";
                                 alreadySent++;
                             }
                             else
                             {
                                 document.MessageSentAt = sentAt;
-                                document.MessageUpdateNote = "Messaggio inviato e flag SQL registrato per il rifiuto 04.";
+                                document.MessageUpdateNote = "Messaggio inviato e flag SQL registrato per lo stato " + document.AppliedStatus + ".";
                             }
                         }
                         if (pending.Count > 0) sent++;
@@ -146,23 +148,50 @@ namespace ProcedureNet7
         private static (long Id, long? Status, DateTime? Date) Identity(DrosoDocument document) =>
             (document.IdAllegato, document.AppliedStatusId, document.AppliedAt);
 
+        internal static string BuildMessage(IReadOnlyList<DrosoDocument> documents)
+        {
+            var parts = new List<string>();
+            var rejected = documents.Where(d => d.AppliedStatus == "04" || d.AppliedStatus.Length == 0 && d.ProposedStatus == "04").ToArray();
+            if (rejected.Length > 0)
+            {
+                string attachments = string.Join(", ", rejected.Select(d => $"{d.CategoriaCaricata} (allegato {d.IdAllegato})").Distinct());
+                parts.Add($"Gli allegati interessati sono {attachments}. {MessageText}");
+            }
+            foreach (var document in documents.Where(d => d.AppliedStatus == "05" || d.AppliedStatus.Length == 0 && d.ProposedStatus == "05"))
+            {
+                var corrections = document.Fields.Where(f => f.Esito == DrosoFieldOutcome.DaRettificare && !string.IsNullOrEmpty(f.ValoreArchivio)).ToArray();
+                if (corrections.Length == 0) continue;
+                string values = string.Join("; ", corrections.Select(f =>
+                    $"{f.Campo}: da {(string.IsNullOrWhiteSpace(f.Dichiarato) ? "non indicato" : f.Dichiarato)} a {f.Letto}"));
+                string intro = document.AppliedStatus == "05" ? "è stato validato" : "sarà validato";
+                string update = document.AppliedStatus == "05" ? "sono stati aggiornati" : "saranno aggiornati";
+                parts.Add($"Il documento {document.CategoriaCaricata} (allegato {document.IdAllegato}) {intro}. " +
+                    $"I seguenti dati {update} in base al documento: {values}.");
+            }
+            return string.Join("\n\n", parts);
+        }
+
         internal static string? UnavailableReason(DrosoSession session, DrosoDocument document)
         {
+            if (document.AppliedStatus == "04" && !document.MixedDocuments)
+                return "Il rifiuto non riguarda documenti di tipo diverso nello stesso file.";
+            if (document.AppliedStatus == "05" && !document.Fields.Any(f => f.Esito == DrosoFieldOutcome.DaRettificare && !string.IsNullOrEmpty(f.ValoreArchivio)))
+                return "Nessuna rettifica salvata da comunicare.";
             if (session.Version != 1 || string.IsNullOrWhiteSpace(session.SourceServer)
                 || string.IsNullOrWhiteSpace(session.SourceDatabase)
                 || string.IsNullOrWhiteSpace(session.CheckpointSha256) && !document.PdfUnreadable)
                 return "Sessione locale o senza provenienza completa dell'analisi: messaggio non inviato.";
             if (document.Coorte is not ("OLD" or "NEW" or "OLD/NEW") || !document.AnalysisCompleted)
                 return "Allegato non estratto dal database o analisi non completata: messaggio non inviato.";
-            if (document.AppliedStatus != "04")
-                return "Nessun rifiuto 04 salvato per questo allegato: messaggio non inviato.";
+            if (document.AppliedStatus is not ("04" or "05"))
+                return "Nessun esito notificabile salvato per questo allegato.";
             if (document.IdAllegato <= 0 || document.IdAllegato > 999999999999999999
                 || string.IsNullOrWhiteSpace(document.CodiceFiscale) || document.CodiceFiscale.Trim().Length != 16)
                 return "Identità dell'allegato non valida: messaggio non inviato.";
             if (document.SelectedStatusId is not > 0 or > int.MaxValue || !SqlDate(document.SubmittedAt)
                 || document.AppliedStatusId is not > 0 or > int.MaxValue || !SqlDate(document.AppliedAt)
                 || document.AppliedStatusId == document.SelectedStatusId || document.AppliedAt <= document.SubmittedAt)
-                return "Versione del rifiuto salvato assente o non valida: messaggio non inviato.";
+                return "Versione dell'esito salvato assente o non valida: messaggio non inviato.";
             return null;
         }
 
@@ -175,13 +204,14 @@ namespace ProcedureNet7
             command.CommandText = @"
 DECLARE @attachment bit=0,@currentId int,@currentDate datetime,@status varchar(2),@sent char(1);
 SELECT @attachment=1 FROM dbo.ALLEGATI WITH (UPDLOCK,HOLDLOCK)
-WHERE id_allegato=@id AND cod_fiscale=@cf AND data_fine_validita IS NULL;
+WHERE id_allegato=@id AND cod_fiscale=@cf AND
+    ((@statusExpected='04' AND data_fine_validita=@expectedDate) OR (@statusExpected='05' AND data_fine_validita IS NULL));
 SELECT TOP (1) @currentId=Id_STATUS_ALLEGATI,@currentDate=data_validita,@status=cod_status,@sent=Messaggio_inviato
 FROM dbo.STATUS_ALLEGATI WITH (UPDLOCK,HOLDLOCK)
 WHERE id_allegato=@id AND data_fine_validita IS NULL
 ORDER BY data_validita DESC,Id_STATUS_ALLEGATI DESC;
 DECLARE @matches bit=CASE WHEN @attachment=1 AND @currentId=@expectedId AND @currentDate=@expectedDate
-    AND @status='04' AND (@sent IS NULL OR @sent IN ('0','1')) THEN 1 ELSE 0 END;
+    AND @status=@statusExpected AND (@sent IS NULL OR @sent IN ('0','1')) THEN 1 ELSE 0 END;
 SELECT @matches,CONVERT(bit,CASE WHEN @matches=1 AND @sent='1' THEN 1 ELSE 0 END);";
             return command;
         }
@@ -192,11 +222,12 @@ SELECT @matches,CONVERT(bit,CASE WHEN @matches=1 AND @sent='1' THEN 1 ELSE 0 END
             command.CommandText = @"
 UPDATE s SET Messaggio_inviato='1'
 FROM dbo.STATUS_ALLEGATI s WITH (UPDLOCK,HOLDLOCK)
-WHERE s.id_allegato=@id AND s.Id_STATUS_ALLEGATI=@expectedId AND s.cod_status='04'
+WHERE s.id_allegato=@id AND s.Id_STATUS_ALLEGATI=@expectedId AND s.cod_status=@statusExpected
     AND s.data_validita=@expectedDate AND s.data_fine_validita IS NULL
     AND (s.Messaggio_inviato IS NULL OR s.Messaggio_inviato='0')
     AND EXISTS (SELECT 1 FROM dbo.ALLEGATI a WITH (UPDLOCK,HOLDLOCK)
-        WHERE a.id_allegato=s.id_allegato AND a.cod_fiscale=@cf AND a.data_fine_validita IS NULL)
+        WHERE a.id_allegato=s.id_allegato AND a.cod_fiscale=@cf AND
+            ((@statusExpected='04' AND a.data_fine_validita=@expectedDate) OR (@statusExpected='05' AND a.data_fine_validita IS NULL)))
     AND NOT EXISTS (SELECT 1 FROM dbo.STATUS_ALLEGATI newer WITH (UPDLOCK,HOLDLOCK)
         WHERE newer.id_allegato=s.id_allegato AND newer.data_fine_validita IS NULL
             AND (newer.data_validita>s.data_validita
@@ -215,6 +246,7 @@ SELECT @@ROWCOUNT;";
             command.Parameters.Add("@cf", SqlDbType.Char, 16).Value = document.CodiceFiscale.Trim();
             command.Parameters.Add("@expectedId", SqlDbType.Int).Value = checked((int)document.AppliedStatusId!.Value);
             command.Parameters.Add("@expectedDate", SqlDbType.DateTime).Value = document.AppliedAt!.Value;
+            command.Parameters.Add("@statusExpected", SqlDbType.Char, 2).Value = document.AppliedStatus;
             return command;
         }
 

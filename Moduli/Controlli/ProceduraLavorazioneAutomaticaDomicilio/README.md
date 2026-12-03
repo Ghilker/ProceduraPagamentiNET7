@@ -6,6 +6,8 @@ Deselezionando Simulazione si accolgono soltanto istanze inviate, aperte e liber
 
 `AUTO_DOMICILIO` identifica le colonne utente e lo storico: non richiede un nuovo account né credenziali dedicate. La connessione SQL è quella corrente di Procedure.
 
+Quando un'istanza inserisce un contratto, il manager condiviso con Serbenco imposta `Domicili.INSERIMENTO_DATI_CONTRATTO = 1` sul domicilio collegato, nella stessa transazione dell'accoglimento. La query [BonificaInserimentoDatiContratto.sql](../../../BonificaInserimentoDatiContratto.sql) riallinea i domicili correnti che hanno già un contratto corrente, per tutti gli anni e gli operatori: `@Applica = 0` mostra l'anteprima; `@Applica = 1` applica la correzione.
+
 Il componente riceve la stringa originale conservata in memoria al collegamento, con le opzioni di cifratura della connessione corrente. Non ricostruisce le credenziali dalla proprietà `ConnectionString` di una connessione già aperta e non richiede `PersistSecurityInfo=True`. Dopo un aggiornamento dell'applicazione riconnettersi prima di avviare la lavorazione.
 
 ## Esiti CSV
@@ -50,19 +52,21 @@ Il modello incluso in `DomicilioOcr/tessdata/ita.traineddata` e la licenza vengo
 
 ## Componente di accoglimento
 
-Il componente locale .NET 8 riusa i servizi e i manager del backoffice. Per compilare e predisporre il pacchetto, dalla radice del repository:
+Il componente locale .NET 8 riusa i servizi e i manager del backoffice. I sorgenti del worker sono in `Tools/DomicilioAutomationWorker`; la compilazione usa le DLL del pacchetto esistente senza ricompilare i progetti backend. Per aggiornare il pacchetto, dalla radice del repository:
 
 ```powershell
-.\Tools\DomicilioAutomationWorker\Build.ps1 `
-  -DirStudioRoot 'C:\percorso\Code\DirStudio' `
-  -OutputPath '.\Runtime\DomicilioAutomation'
+.\Tools\DomicilioAutomationWorker\Build.ps1
 ```
 
-Il backend deve includere `DomicilioLavorazioneService.AcceptAutomaticallyAsync`. Compilare quindi Procedure con Visual Studio/MSBuild, configurazione `VERIFICHE`: il contenuto di Runtime viene copiato nella cartella `DomicilioAutomation` accanto all'applicazione. Distribuire insieme questa cartella e installare il runtime .NET 8 ASP.NET Core. Il componente non carica file appsettings; riceve la connessione dalla procedura attraverso lo standard input, senza credenziali nella riga di comando.
+Lo script aggiorna soltanto DLL e PDB del worker e richiede il pacchetto completo in `Runtime/DomicilioAutomation`, comprese le dipendenze e i file `.deps.json` e `.runtimeconfig.json`. Compilare quindi Procedure con Visual Studio/MSBuild, configurazione `VERIFICHE`: il contenuto di Runtime viene copiato nella cartella `DomicilioAutomation` accanto all'applicazione. Distribuire insieme questa cartella e installare il runtime .NET 8 ASP.NET Core. Il componente non carica file appsettings; riceve la connessione dalla procedura attraverso lo standard input, senza credenziali nella riga di comando.
 
 Prima di modificare ogni istanza, la transazione verifica che sia ancora libera e che dati, allegati e contenuto dei PDF coincidano con quelli precedenti all'analisi. Le correzioni devono corrispondere esattamente al payload precedente, cambiare solo i campi consentiti e citare l'allegato proposto della relativa operazione. Rivalida inoltre le regole backend, inclusi gli avvisi. La singola transazione comprende correzioni con storico dei valori prima/dopo, presa in carico, applicazione delle operazioni, associazione degli allegati, chiusura, storico, messaggio studente e rimozione del blocco VVC con aggiornamento del flag di pagamento. Un errore annulla l'intera transazione. In caso di interruzione della comunicazione la procedura rilegge lo stato, senza ritentare l'accoglimento automaticamente.
 
+Dopo la rivalidazione, il servizio salva i payload corretti e le note di storico prima di applicare le operazioni. Questo salvataggio resta nella stessa transazione dell'accoglimento e permette ai manager di verificare il numero delle sole righe che modificano. Un errore successivo annulla anche le correzioni e le note già salvate.
+
 ## Verifiche
+
+`Tests/DomicilioAutomationCorrections` verifica l'accoglimento con correzioni automatiche usando il servizio pubblico, i manager reali e SQL Server LocalDB con dati sintetici. Controlla payload, storico, contratto, flag del domicilio e rollback dopo un errore successivo. Le istruzioni sono nel [README della suite](../../../Tests/DomicilioAutomationCorrections/README.md).
 
 `dotnet run --project Tests/DomicilioPdfOcr/DomicilioPdfOcr.csproj --configuration Release` esegue le regressioni OCR locali su PDF sintetici, senza connessioni al database. Controlla scansioni, PDF misti, campi estratti, provenienza per pagina e casi da lasciare alla verifica manuale. I progetti di test storici citati sotto non sono presenti in tutte le copie del repository.
 

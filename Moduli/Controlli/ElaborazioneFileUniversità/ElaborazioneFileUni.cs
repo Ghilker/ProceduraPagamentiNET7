@@ -1437,6 +1437,7 @@ namespace ProcedureNet7
                     studente.blocchiDaMettere = new();
 
                     studente.blocchiDaTogliere.Add("BVI");
+                    studente.blocchiDaTogliere.Add("VII");
                     studente.incongruenzeDaTogliere.Add("12");
 
                     if (studente.tipoIscrizioneUni == "RI")

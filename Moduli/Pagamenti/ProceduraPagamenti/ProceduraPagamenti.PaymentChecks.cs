@@ -1153,11 +1153,11 @@ namespace ProcedureNet7
                         FROM            LUOGO_REPERIBILITA_STUDENTE INNER JOIN
                                                  Comuni ON LUOGO_REPERIBILITA_STUDENTE.COD_COMUNE = Comuni.Cod_comune
                                         INNER JOIN #CFEstrazione cfe ON LUOGO_REPERIBILITA_STUDENTE.Cod_fiscale = cfe.Cod_fiscale 
-                        WHERE        (LUOGO_REPERIBILITA_STUDENTE.ANNO_ACCADEMICO = '{selectedAA}') AND (LUOGO_REPERIBILITA_STUDENTE.TIPO_LUOGO = 'RES') AND 
+                        WHERE        (LUOGO_REPERIBILITA_STUDENTE.ANNO_ACCADEMICO = '{selectedAA}') AND (LUOGO_REPERIBILITA_STUDENTE.TIPO_LUOGO = 'RES') AND LUOGO_REPERIBILITA_STUDENTE.TIPO_BANDO = 'LZ' AND 
                                                  (LUOGO_REPERIBILITA_STUDENTE.DATA_VALIDITA =
                                                      (SELECT        MAX(DATA_VALIDITA) AS Expr1
                                                        FROM            LUOGO_REPERIBILITA_STUDENTE AS rsd
-                                                       WHERE        (COD_FISCALE = luogo_reperibilita_studente.cod_fiscale) AND (ANNO_ACCADEMICO = luogo_reperibilita_studente.anno_accademico) AND (TIPO_LUOGO = 'RES')))
+                                                       WHERE        (COD_FISCALE = luogo_reperibilita_studente.cod_fiscale) AND (ANNO_ACCADEMICO = luogo_reperibilita_studente.anno_accademico) AND (TIPO_LUOGO = 'RES') AND (TIPO_BANDO = 'LZ')))
                         ";
 
                 SqlCommand readData = new(dataQuery, CONNECTION, sqlTransaction)
@@ -2356,16 +2356,22 @@ namespace ProcedureNet7
                     }
 
                     if (tipoBeneficio == TipoBeneficio.BorsaDiStudio.ToCode() && !isTR &&
-                    studente.InformazioniIscrizione.ConfermaSemestreFiltro == 1 && studente.InformazioniIscrizione.AnnoCorso == 1)
+                        studente.InformazioniIscrizione.ConfermaSemestreFiltro == 1 && studente.InformazioniIscrizione.AnnoCorso == 1)
                     {
                         if (categoriaPagam == "PR")
                         {
-                            studentiDaRimuovereDallaTabella[studente.InformazioniPersonali.CodFiscale] = true;
-                            studentiRimossiBag.Add((studente.InformazioniPersonali.CodFiscale, Esclusione("Prima rata non prevista per semestre filtro",
-                                "Lo studente è al primo anno con semestre filtro confermato. Per questa posizione è previsto il pagamento del saldo, non della prima rata selezionata.")));
-                            return;
+                            bool primaRataOrdinaria = codTipoPagamento is "BSP0" or "BSP1" or "BSP2";
+                            bool soloEsamiTassaRegionale = studente.InformazioniBeneficio.SuperamentoEsamiTassaRegionale
+                                && !studente.InformazioniBeneficio.SuperamentoEsami;
+                            if (!primaRataOrdinaria || !soloEsamiTassaRegionale)
+                            {
+                                studentiDaRimuovereDallaTabella[studente.InformazioniPersonali.CodFiscale] = true;
+                                studentiRimossiBag.Add((studente.InformazioniPersonali.CodFiscale, Esclusione("Prima rata non prevista per semestre filtro",
+                                    "Per il primo anno con semestre filtro confermato è ammessa la prima rata ordinaria quando risulta registrato il solo superamento degli esami per la tassa regionale. L’acconto è escluso.")));
+                                return;
+                            }
                         }
-                        if (!studente.InformazioniBeneficio.SuperamentoEsami)
+                        else if (!studente.InformazioniBeneficio.SuperamentoEsami)
                         {
                             studentiDaRimuovereDallaTabella[studente.InformazioniPersonali.CodFiscale] = true;
                             studentiRimossiBag.Add((studente.InformazioniPersonali.CodFiscale, Esclusione("Superamento esami non registrato per semestre filtro",

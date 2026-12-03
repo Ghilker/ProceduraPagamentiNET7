@@ -18,8 +18,8 @@ namespace ProcedureNet7
         private readonly Label modelLabel = new() { Dock = DockStyle.Fill, AutoEllipsis = true, TextAlign = ContentAlignment.MiddleLeft };
         private readonly Label modeHint = new() { Dock = DockStyle.Fill, AutoEllipsis = true, TextAlign = ContentAlignment.MiddleLeft, Padding = new Padding(6, 0, 0, 0) };
         private readonly Label summary = new() { Dock = DockStyle.Fill, TextAlign = ContentAlignment.MiddleLeft };
-        private readonly CheckBox saveToDatabase = new() { Text = "Scrivi stati nel DB", AutoSize = true, Checked = false, Margin = new Padding(0, 4, 0, 0) };
-        private readonly CheckBox sendRejectedMessages = new() { Text = "Invia automaticamente un messaggio ai respinti", AutoSize = true, Checked = false, Enabled = false, Margin = new Padding(0, 4, 0, 0) };
+        private readonly CheckBox saveToDatabase = new() { Text = "Salva esiti e invia comunicazioni", AutoSize = true, Checked = false, Margin = new Padding(0, 4, 0, 0) };
+        private readonly CheckBox debugSimulation = new() { Text = "Salva debug OCR completo (simulazione)", AutoSize = true, Margin = new Padding(0, 2, 0, 0) };
         private readonly DateTimePicker startDate = new() { Format = DateTimePickerFormat.Short, ShowCheckBox = true, Checked = false, Width = 146 };
         private readonly DateTimePicker endDate = new() { Format = DateTimePickerFormat.Short, ShowCheckBox = true, Checked = false, Width = 146 };
         private readonly NumericUpDown maximum = new() { Minimum = 0, Maximum = 10000, Value = 100, Width = 84 };
@@ -37,6 +37,8 @@ namespace ProcedureNet7
         private Form? detailsWindow;
         private int summaryCount = -1;
         private CancellationTokenSource? operation;
+        private DrosoDebugTrace? debugTrace;
+        private string lastDebugPath = "";
         private DrosoSession session = new();
         private DrosoSettings settings;
         private static readonly string[] Corrections = { "", "PASSAPORTO", "RICEVUTA", "PERMESSO_SOGGIORNO", "ERRATO", "DA_VERIFICARE" };
@@ -106,19 +108,14 @@ namespace ProcedureNet7
             var options = new FlowLayoutPanel { Dock = DockStyle.Fill, FlowDirection = FlowDirection.TopDown, WrapContents = false, Margin = Padding.Empty };
             saveToDatabase.CheckedChanged += (_, _) =>
             {
-                if (!saveToDatabase.Checked) sendRejectedMessages.Checked = false;
                 UpdateWriteMode();
                 Report(saveToDatabase.Checked
-                    ? "Scrittura DB attivata: gli stati verranno salvati al termine dell’analisi."
-                    : "Test locale: risultati nella sessione; nessuno stato o messaggio scritto nel DB.");
+                    ? "Al termine verranno salvati gli esiti e inviate le comunicazioni dei rifiuti."
+                    : "Simulazione attiva. Le rettifiche proposte sono visibili nella sessione.");
             };
-            sendRejectedMessages.CheckedChanged += (_, _) =>
-            {
-                if (!saveToDatabase.Checked && sendRejectedMessages.Checked) { sendRejectedMessages.Checked = false; return; }
-                UpdateWriteMode();
-            };
-            options.Controls.Add(saveToDatabase); options.Controls.Add(sendRejectedMessages);
-            help.SetToolTip(sendRejectedMessages, "Invio automatico al termine, solo per gli stati 04 salvati in questa lavorazione. Testo provvisorio: #DA SCRIVERE#.");
+            options.Controls.Add(saveToDatabase);
+            options.Controls.Add(debugSimulation);
+            help.SetToolTip(debugSimulation, "Ripete la lettura OCR e registra risposte, errori e confronti nella cartella della sessione. Il file contiene dati personali.");
             commands.Controls.Add(options, 1, 0);
             layout.Controls.Add(commands, 0, 2);
             modeHint.Padding = new Padding(8, 3, 8, 3);
@@ -146,6 +143,28 @@ namespace ProcedureNet7
             tools.Controls.Add(new Label { Text = "Sessioni, PDF locali, esportazione, pulizia e impostazioni", AutoSize = true, Margin = new Padding(10, 7, 0, 0) });
             MenuAction("Carica PDF locali…", Import);
             MenuAction("Analizza sessione", () => RunAsync(AnalyzeAsync));
+            MenuAction("Apri ultimo debug OCR", () =>
+            {
+                if (session.Directory.Length == 0 || !Directory.Exists(session.Directory))
+                    throw new InvalidOperationException("Aprire una sessione con un file di debug.");
+                var file = Directory.EnumerateFiles(session.Directory, "debug-droso-*.txt")
+                    .OrderByDescending(File.GetLastWriteTimeUtc).FirstOrDefault();
+                if (file == null) throw new InvalidOperationException("Nessun file di debug nella sessione.");
+                Process.Start(new ProcessStartInfo(file) { UseShellExecute = true });
+            });
+            MenuAction("Riprova comunicazioni", () => RunAsync(async ct =>
+            {
+                var connection = master?.MainConnection ?? throw new InvalidOperationException("Collegare ProcedureNet7 al database della sessione.");
+                await DrosoMessageRepository.SendNotificationsAsync(connection, session, Progress(), ct);
+            }));
+            MenuAction("Riprova OCR in sospeso", () => RunAsync(async ct =>
+            {
+                var pending = session.Documents.Where(d => d.RetryOcr && d.AppliedStatus.Length == 0).ToArray();
+                if (pending.Length == 0) { Report("Nessuna lettura OCR in sospeso."); return; }
+                StartDebugIfEnabled();
+                await DrosoPdfVerification.AnalyzeAsync(session, Progress(), ct, pending, debugTrace);
+                await SaveStatusesAsync(ct, pending);
+            }));
             toolsMenu.Items.Add(new ToolStripSeparator());
             MenuAction("Apri sessione…", OpenSession); MenuAction("Esporta CSV…", Export); MenuAction("Elimina download", DeleteDownloads);
             toolsMenu.Items.Add(new ToolStripSeparator()); MenuAction("Impostazioni…", Configure);
@@ -158,7 +177,7 @@ namespace ProcedureNet7
             documentLayout.RowStyles.Add(new RowStyle(SizeType.Absolute, 36));
             documentLayout.RowStyles.Add(new RowStyle(SizeType.Absolute, 28));
             var filters = Bar();
-            filter.Items.AddRange(new object[] { "Tutti", "In lavorazione (02)", "Respinti (04)", "Revisionati" }); filter.SelectedIndex = 0;
+            filter.Items.AddRange(new object[] { "Tutti", "Validabili (05)", "Da verificare", "Revisionati", "OCR da riprovare", "Rifiuti (04)" }); filter.SelectedIndex = 0;
             filter.SelectedIndexChanged += (_, _) => RefreshRows(); search.TextChanged += (_, _) => RefreshRows();
             filters.Controls.Add(filter); filters.Controls.Add(search);
             documentLayout.Controls.Add(filters, 0, 0);
@@ -180,8 +199,19 @@ namespace ProcedureNet7
             grid.CellDoubleClick += (_, e) => { if (operation == null && e.RowIndex >= 0) { try { OpenPdf(); } catch (Exception ex) { ShowError(ex); } } };
             documentLayout.Controls.Add(grid, 0, 1);
             var review = Bar(); review.Controls.Add(Button("Apri PDF", OpenPdf)); review.Controls.Add(Button("Dettagli / revisione…", ReviewDocument));
+            review.Controls.Add(Button("Confronto campi…", () =>
+            {
+                if (Selected == null) return;
+                DrosoReview.ShowFields(this, session, Selected);
+            }));
+            review.Controls.Add(Button("Esito ufficio…", () =>
+            {
+                if (Selected == null) return;
+                DrosoReview.RecordOffice(this, session, Selected);
+                RefreshRows();
+            }));
             documentLayout.Controls.Add(review, 0, 2);
-            documentLayout.Controls.Add(new Label { Dock = DockStyle.Fill, Text = "Passaporto, ricevuta o permesso oltre il 90% → 02; altri esiti → 04. La revisione resta locale." }, 0, 3);
+            documentLayout.Controls.Add(new Label { Dock = DockStyle.Fill, Text = "Apri il confronto per consultare i campi e la pagina del documento." }, 0, 3);
             documents.Controls.Add(documentLayout); tabs.TabPages.Add(documents);
             var information = new TabPage("Sessione e modello") { Padding = new Padding(8) }; information.Controls.Add(detailsInformation); tabs.TabPages.Add(information);
             var log = new TabPage("Registro") { Padding = new Padding(8) }; log.Controls.Add(detailsLog); tabs.TabPages.Add(log);
@@ -215,12 +245,10 @@ namespace ProcedureNet7
         }
         private void UpdateWriteMode()
         {
-            sendRejectedMessages.Enabled = operation == null && saveToDatabase.Checked;
+            debugSimulation.Enabled = !saveToDatabase.Checked && operation == null;
             modeHint.Text = saveToDatabase.Checked
-                ? sendRejectedMessages.Checked
-                    ? "DATABASE · Stati 02/04 salvati e messaggio inviato automaticamente ai respinti al termine della lavorazione."
-                    : "DATABASE · Al termine si salvano gli stati 02/04. Invio messaggi disattivato; puoi abilitarlo qui sopra."
-                : "TEST LOCALE · Risultati nella sessione. Per scrivere stati e inviare messaggi occorre attivare la scrittura DB.";
+                ? "DATABASE · Salva le rettifiche con lo stato 05. Rifiuta i file con documenti diversi e avvisa lo studente."
+                : "SIMULAZIONE · Mostra rettifiche proposte ed esiti nella sessione.";
             modeHint.BackColor = saveToDatabase.Checked ? Color.FromArgb(255, 241, 209) : Color.FromArgb(225, 237, 250);
             modeHint.ForeColor = saveToDatabase.Checked ? Color.FromArgb(115, 75, 15) : Color.FromArgb(30, 75, 125);
             UpdateDetailsInformation();
@@ -229,18 +257,20 @@ namespace ProcedureNet7
         {
             detailsInformation.Text = string.Join(Environment.NewLine, new[] {
                 "Sessione: " + (session.Directory.Length == 0 ? "nessuna sessione aperta" : session.Directory),
+                "Debug: " + (lastDebugPath.Length == 0 ? "nessun file creato durante questa apertura" : lastDebugPath),
                 "Allegati: " + session.Documents.Count,
                 "Database di origine: " + (session.SourceDatabase.Length == 0 ? "PDF locali / nessuno" : session.SourceDatabase),
                 "Modello incluso in ProcedureNet7: " + DrosoRuntime.ModelDirectory,
                 "Checkpoint della sessione: " + (session.CheckpointSha256.Length == 0 ? "verificato all'avvio dell'analisi" : session.CheckpointSha256),
                 "", "DATE E LIMITI", "Data presentazione = data dello stato 01 dell’allegato. Le date sono facoltative; il giorno finale è incluso.",
                 "Massimo allegati: 0 = tutti gli allegati idonei, un numero positivo limita la selezione.",
-                "", "STATI E MESSAGGI",
-                "Passaporto, ricevuta o permesso con punteggio strettamente maggiore di 90%: stato 02; altri esiti: 04, non riconosciuto.",
-                "La revisione modifica soltanto la categoria locale nella sessione.",
-                "I PDF importati restano locali: non scrivono stati e non inviano messaggi.",
-                "Invio automatico opzionale al termine, dopo il salvataggio degli stati nel DB, soltanto ai respinti idonei.",
-                "Testo provvisorio del messaggio: " + DrosoMessageRepository.MessageText });
+                "", "CONFRONTO DATI", "Passaporto: nome e cognome devono coincidere con l’anagrafica dello studente. Il documento è valido fino al giorno di scadenza incluso.",
+                "Per la ricevuta servono la data della richiesta e il passaporto di riferimento. Appuntamento e dati dell’assicurata sono facoltativi.",
+                "Permesso: si verificano titolare, numero, motivo, tipo e scadenza quando prevista.",
+                "I file che contengono tipi diversi di documento sono rifiutati e lo studente riceve una richiesta di caricamento separato. Il visto accompagna il passaporto.",
+                "Se un dato documentale dichiarato manca o è diverso, si propone il valore leggibile sul documento. Aprire il confronto per vedere campo, pagina e valore precedente.",
+                "I PDF locali consentono la sola classificazione. Le sessioni riaperte consentono la simulazione.",
+                "", DrosoReview.PilotSummary(session) });
         }
         private void Report(string message, int? percent = null)
         {
@@ -258,6 +288,11 @@ namespace ProcedureNet7
         }
         private void ShowError(Exception ex)
         {
+            try { debugTrace?.Write("ERRORE OPERAZIONE", ex.ToString()); }
+            catch (Exception logError) when (logError is IOException or UnauthorizedAccessException)
+            {
+                Logger.LogError(null, "[Droso] Scrittura del debug non riuscita: " + logError.Message);
+            }
             Logger.LogError(null, $"[Droso] Operazione non completata. Sessione: {session.Directory}\n{ex}");
             if (IsDisposed) return;
             status.Text = "Errore: " + ex.Message + " — dettagli completi nel log di ProcedureNet7.";
@@ -276,9 +311,9 @@ namespace ProcedureNet7
                 locked = true;
                 foreach (var button in actions) button.Enabled = false;
                 foreach (ToolStripItem item in toolsMenu.Items) item.Enabled = false;
-                maximum.Enabled = startDate.Enabled = endDate.Enabled = saveToDatabase.Enabled = sendRejectedMessages.Enabled = false;
+                maximum.Enabled = startDate.Enabled = endDate.Enabled = saveToDatabase.Enabled = debugSimulation.Enabled = false;
                 cancel.Enabled = true;
-                Report(saveToDatabase.Checked ? "Lavorazione avviata con scrittura degli stati nel DB." : "Test locale avviato: nessuno stato scritto nel DB.", 0);
+                Report(saveToDatabase.Checked ? "Lavorazione avviata con salvataggio di rettifiche e stati nel DB." : "Simulazione avviata.", 0);
                 await action(source.Token);
                 Report(completedMessage ?? $"Completato ({(saveToDatabase.Checked && session.SourceDatabase.Length > 0 ? "modalità DB" : "test locale")}): "
                     + $"{session.Documents.Count} allegati, {session.Documents.Count(d => d.Error.Length > 0)} con errori. Sessione: {session.Directory}", 100);
@@ -286,12 +321,31 @@ namespace ProcedureNet7
             catch (OperationCanceledException)
             {
                 const string message = "Operazione annullata. La sessione e i risultati restano disponibili.";
+                bool debugError = false;
+                try { debugTrace?.Write("ANNULLAMENTO", message); }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                {
+                    debugError = true;
+                    ShowError(ex);
+                }
                 Logger.LogWarning(null, "[Droso] " + message);
-                if (!IsDisposed) status.Text = message;
+                if (!IsDisposed && !debugError) status.Text = message;
             }
             catch (Exception ex) { ShowError(ex); }
             finally
             {
+                var finishedTrace = debugTrace;
+                debugTrace = null;
+                if (finishedTrace != null)
+                {
+                    try { finishedTrace.Write("FINE", "La lavorazione è terminata o si è interrotta. Consultare gli esiti e gli eventuali errori sopra riportati."); }
+                    catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { ShowError(ex); }
+                    finally
+                    {
+                        try { finishedTrace.Dispose(); }
+                        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { ShowError(ex); }
+                    }
+                }
                 operation = null;
                 if (locked && master is { IsDisposed: false }) master.SetDrosoBusy(false);
                 if (!IsDisposed)
@@ -305,15 +359,34 @@ namespace ProcedureNet7
                 }
             }
         }
+        private void StartDebugIfEnabled()
+        {
+            if (!debugSimulation.Checked || saveToDatabase.Checked || debugTrace != null) return;
+            if (string.IsNullOrWhiteSpace(session.Directory))
+                throw new InvalidOperationException("Creare o aprire una sessione prima di attivare il debug.");
+            debugTrace = new DrosoDebugTrace(session.Directory);
+            lastDebugPath = debugTrace.Path;
+            debugTrace.Write("SESSIONE", session.Directory);
+            Report("Debug OCR attivo. File: " + lastDebugPath);
+        }
         private DrosoSession NewSession()
         {
+            lastDebugPath = "";
             DrosoRuntime.CheckWritableDirectory(settings.Output);
             var created = new DrosoSession { Directory = Path.Combine(settings.Output, "session-" + DateTime.Now.ToString("yyyyMMdd-HHmmss") + "-" + Guid.NewGuid().ToString("N")[..6]), ModelDirectory = DrosoRuntime.ModelDirectory };
             created.Save();
             Logger.LogInfo(null, "[Droso] Sessione creata: " + created.Directory);
             return created;
         }
-        private IProgress<string> Progress() => new Progress<string>(message => Report(message));
+        private IProgress<string> Progress()
+        {
+            var ui = new Progress<string>(message => Report(message));
+            return new DrosoDebugProgress(message =>
+            {
+                debugTrace?.Write("LOG", message);
+                ((IProgress<string>)ui).Report(message);
+            });
+        }
         private async Task ExtractAndAnalyzeAsync(CancellationToken ct)
         {
             DateTime? from = startDate.Checked ? startDate.Value.Date : null;
@@ -322,6 +395,7 @@ namespace ProcedureNet7
                 throw new ArgumentException("La data iniziale non può essere successiva alla data finale.");
             var connection = master?.MainConnection ?? throw new InvalidOperationException("Collegare prima ProcedureNet7 al database.");
             session = NewSession();
+            StartDebugIfEnabled();
             await DrosoDocumentRepository.ExtractAsync(connection, settings.FilesDatabase, (int)maximum.Value, session, Progress(), ct,
                 from, until);
             ct.ThrowIfCancellationRequested();
@@ -336,25 +410,28 @@ namespace ProcedureNet7
         }
         private async Task AnalyzeAsync(CancellationToken ct)
         {
-            await DrosoProcessClient.AnalyzeAsync(DrosoRuntime.AssetsDirectory, session, Progress(), ct);
+            StartDebugIfEnabled();
+            foreach (var document in session.Documents.Where(d => d.AppliedStatus.Length == 0))
+            {
+                document.Fields = new(); document.VerificationNote = ""; document.RetryOcr = false; document.MixedDocuments = false; document.StatusUpdateNote = "";
+            }
+            await DrosoProcessClient.AnalyzeAsync(DrosoRuntime.AssetsDirectory, session, Progress(), ct, debugTrace);
+            await DrosoPdfVerification.AnalyzeAsync(session, Progress(), ct, trace: debugTrace);
             await SaveStatusesAsync(ct);
         }
-        private async Task SaveStatusesAsync(CancellationToken ct)
+        private async Task SaveStatusesAsync(CancellationToken ct, IReadOnlyList<DrosoDocument>? documents = null)
         {
             ct.ThrowIfCancellationRequested();
             if (!saveToDatabase.Checked || session.SourceDatabase.Length == 0)
             {
-                foreach (var document in session.Documents.Where(d => d.AnalysisCompleted && d.AppliedStatus.Length == 0))
-                    document.StatusUpdateNote = $"Test locale: {document.ProposedStatus} — "
-                        + (document.ProposedStatus == "02" ? "in lavorazione." : "respinto, " + document.StatusReason + ".");
                 session.Save();
                 Report("Analisi locale completata: stati proposti disponibili, nessun aggiornamento del database.");
                 return;
             }
             var connection = master?.MainConnection ?? throw new InvalidOperationException("Collegare ProcedureNet7 al database della sessione per salvare gli stati.");
-            await DrosoStatusRepository.ApplyAsync(connection, session, Progress(), ct);
-            if (sendRejectedMessages.Checked)
-                await DrosoMessageRepository.SendRejectedAsync(connection, session, Progress(), ct);
+            await DrosoStatusRepository.ApplyAsync(connection, session, Progress(), ct, documents);
+            if (session.Documents.Any(d => d.MessageSentAt == null && DrosoMessageRepository.UnavailableReason(session, d) == null))
+                await DrosoMessageRepository.SendNotificationsAsync(connection, session, Progress(), ct);
         }
         private void Import()
         {
@@ -386,6 +463,8 @@ namespace ProcedureNet7
             using var dialog = new OpenFileDialog { Filter = "Sessione Droso|session.json", InitialDirectory = settings.Output };
             if (dialog.ShowDialog(this) != DialogResult.OK) return;
             session = DrosoSession.Load(dialog.FileName);
+            lastDebugPath = Directory.EnumerateFiles(session.Directory, "debug-droso-*.txt")
+                .OrderByDescending(File.GetLastWriteTimeUtc).FirstOrDefault() ?? "";
             UpdateModel();
             RefreshRows();
             Report("Sessione aperta: " + session.Directory);
@@ -428,6 +507,7 @@ namespace ProcedureNet7
                     "Stato previsto: " + document.ProposedStatus, "Stato salvato nel DB: " + (document.AppliedStatus.Length == 0 ? "nessuno" : document.AppliedStatus),
                     "ID stato salvato: " + (document.AppliedStatusId?.ToString() ?? "nessuno"),
                     "Messaggio inviato: " + (document.MessageSentAt?.ToString("g") ?? "no"), "Nota messaggio: " + document.MessageUpdateNote,
+                    "Comunicazione prevista: " + DrosoMessageRepository.BuildMessage(new[] { document }),
                     "Nota: " + document.StatusUpdateNote, "Errore: " + document.Error }) }, 0, 0);
             var correction = new ComboBox { Dock = DockStyle.Fill, DropDownStyle = ComboBoxStyle.DropDownList };
             correction.Items.AddRange(Corrections.Select(c => c.Length == 0 ? "Nessuna revisione locale" : DrosoSession.Label(c)).ToArray());
@@ -472,9 +552,11 @@ namespace ProcedureNet7
             IEnumerable<DrosoDocument> rows = session.Documents;
             rows = filter.SelectedIndex switch
             {
-                1 => rows.Where(d => d.ProposedStatus == "02"),
-                2 => rows.Where(d => d.ProposedStatus == "04"),
+                1 => rows.Where(d => d.ProposedStatus == "05"),
+                2 => rows.Where(d => d.AppliedStatus.Length == 0 && (d.AnalysisCompleted || d.Error.Length > 0) && d.ProposedStatus.Length == 0 && !d.RetryOcr),
                 3 => rows.Where(d => d.CorrectedLabel.Length > 0),
+                4 => rows.Where(d => d.RetryOcr),
+                5 => rows.Where(d => d.ProposedStatus == "04" || d.AppliedStatus == "04"),
                 _ => rows
             };
             string value = search.Text.Trim();
@@ -488,8 +570,8 @@ namespace ProcedureNet7
         private void UpdateSummary()
         {
             summaryCount = session.Documents.Count;
-            summary.Text = $"{summaryCount} allegati · 02: {session.Documents.Count(d => d.ProposedStatus == "02")} · "
-                + $"04: {session.Documents.Count(d => d.ProposedStatus == "04")} · da analizzare: {session.Documents.Count(d => !d.AnalysisCompleted)}";
+            summary.Text = $"{summaryCount} allegati · validabili {session.Documents.Count(d => d.ProposedStatus == "05")} · rifiuti {session.Documents.Count(d => d.ProposedStatus == "04")} · "
+                + $"da verificare {session.Documents.Count(d => d.AppliedStatus.Length == 0 && (d.AnalysisCompleted || d.Error.Length > 0) && d.ProposedStatus.Length == 0 && !d.RetryOcr)} · OCR da riprovare {session.Documents.Count(d => d.RetryOcr)}";
         }
         private void Configure()
         {

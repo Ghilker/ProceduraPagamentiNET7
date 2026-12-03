@@ -1,0 +1,103 @@
+{
+  "BaselinePdbSHA256": "E9A29290467C5E03A2DEBFD49E106DCC86E07E0BFC60DF7DE21453EF7B7A49A4",
+  "Documents": [
+    {
+      "OriginalDocument": "D:\\source\\repos\\ProcedureNet7\\Tools\\DomicilioAutomationWorker\\BackendServices.cs",
+      "RelativePath": "BackendServices.cs",
+      "SHA256": "CED0FB6474D594D8AC9A0BF2A3BE9851A99F40E28684EADBE0A7493669167504",
+      "Provenance": "Git 7c15327",
+      "Normalization": "raw"
+    },
+    {
+      "OriginalDocument": "D:\\source\\repos\\ProcedureNet7\\Tools\\DomicilioAutomationWorker\\Program.cs",
+      "RelativePath": "Program.cs",
+      "SHA256": "A2F168F5E40CD4CC1FFC3D1CA82E5797A2965495567220F23238D53D65B63032",
+      "Provenance": "Git 7c15327",
+      "Normalization": "raw"
+    },
+    {
+      "OriginalDocument": "C:\\inetpub\\wwwroot\\Azure\\DiscoGiacomo\\Code\\DirStudio\\Serbenco\\Helpers\\DomicilioLavorazioneService.cs",
+      "RelativePath": "Backend\\Serbenco\\Helpers\\DomicilioLavorazioneService.cs",
+      "SHA256": "CA0A8C2EA2677D1EDAC3FC49E0CEC3BD28475129C9EBE9EB3C613F184AA852E5",
+      "Provenance": "Runtime worker PDB embedded source",
+      "Normalization": "raw"
+    },
+    {
+      "OriginalDocument": "C:\\inetpub\\wwwroot\\Azure\\DiscoGiacomo\\Code\\DirStudio\\Serbenco\\Helpers\\DomicilioOperationEditor.cs",
+      "RelativePath": "Backend\\Serbenco\\Helpers\\DomicilioOperationEditor.cs",
+      "SHA256": "003E5C470EF61C728B363A368FE12031306960DF4C2FDFA1F36E3A61F8FA018D",
+      "Provenance": "Runtime worker PDB embedded source",
+      "Normalization": "raw"
+    },
+    {
+      "OriginalDocument": "C:\\inetpub\\wwwroot\\Azure\\DiscoGiacomo\\Code\\DirStudio\\Serbenco\\Helpers\\DomicilioLavorazioneAnteprima.cs",
+      "RelativePath": "Backend\\Serbenco\\Helpers\\DomicilioLavorazioneAnteprima.cs",
+      "SHA256": "E5D3E23393E772C02C2E2CC3B2B9C3CE8FBACB4694450B41E2B75CA766AC8392",
+      "Provenance": "Runtime worker PDB embedded source",
+      "Normalization": "raw"
+    },
+    {
+      "OriginalDocument": "C:\\inetpub\\wwwroot\\Azure\\DiscoGiacomo\\Code\\DirStudio\\Serbenco\\Helpers\\DomicilioSituazionePresenter.cs",
+      "RelativePath": "Backend\\Serbenco\\Helpers\\DomicilioSituazionePresenter.cs",
+      "SHA256": "24ABDB64F675C8AB3D1B88F48C1B25C796364D18BFC8828022503EB96D55553E",
+      "Provenance": "Runtime worker PDB embedded source",
+      "Normalization": "raw"
+    },
+    {
+      "OriginalDocument": "C:\\inetpub\\wwwroot\\Azure\\DiscoGiacomo\\Code\\DirStudio\\Serbenco\\Models\\InCaricoDomicilioViewModel.cs",
+      "RelativePath": "Backend\\Serbenco\\Models\\InCaricoDomicilioViewModel.cs",
+      "SHA256": "CA87DD7601EA631EDD7C1179A8F4CA6A9F2BCDA7F428B410972B41AC8F9D9460",
+      "Provenance": "Runtime worker PDB embedded source",
+      "Normalization": "raw"
+    },
+    {
+      "OriginalDocument": "C:\\inetpub\\wwwroot\\Azure\\DiscoGiacomo\\Code\\DirStudio\\DirStudio\\Helpers\\DomicilioCoperturaCalculator.cs",
+      "RelativePath": "Backend\\DirStudio\\Helpers\\DomicilioCoperturaCalculator.cs",
+      "SHA256": "49E315CCAFB560E40ED6AEE7192DF72DF97425F54D49304C4FC630073B443050",
+      "Provenance": "Runtime worker PDB embedded source",
+      "Normalization": "raw"
+    },
+    {
+      "OriginalDocument": "D:\\source\\repos\\ProcedureNet7\\Shared\\DomicilioAutomationContracts.cs",
+      "RelativePath": "..\\..\\Shared\\DomicilioAutomationContracts.cs",
+      "SHA256": "C50D26C8769B5F476D48EEF4DAAEAEFD1E424DED013BDFBAD5689046386D2D06",
+      "Provenance": "Repository Shared link, checksum verified",
+      "Normalization": "raw"
+    },
+    {
+      "OriginalDocument": "D:\\source\\repos\\ProcedureNet7\\Shared\\DomicilioAutomationSnapshot.cs",
+      "RelativePath": "..\\..\\Shared\\DomicilioAutomationSnapshot.cs",
+      "SHA256": "37F62A391B78D5D663DF64E23FD179A4021F6B7A6A6CDC15E50F0AB7D0695308",
+      "Provenance": "Repository Shared link, checksum verified",
+      "Normalization": "raw"
+    },
+    {
+      "OriginalDocument": "D:\\source\\repos\\ProcedureNet7\\Shared\\DomicilioAutomationCorrectionPatch.cs",
+      "RelativePath": "..\\..\\Shared\\DomicilioAutomationCorrectionPatch.cs",
+      "SHA256": "B1FB1928144C48D632583092BAB79A38931D66236811B32D1FFFA9926402BEFA",
+      "Provenance": "Repository Shared link, checksum verified",
+      "Normalization": "raw"
+    },
+    {
+      "OriginalDocument": "D:\\source\\repos\\ProcedureNet7\\work\\DomicilioAutomationBuild\\obj\\DomicilioAutomationWorker\\release\\DomicilioAutomationWorker.GlobalUsings.g.cs",
+      "RelativePath": "Generated\\DomicilioAutomationWorker.GlobalUsings.g.cs",
+      "SHA256": "A3C6048BB4D922B1799A9977F84362A3787B68810CAC67AA86AC3AA23295F227",
+      "Provenance": "Runtime worker PDB embedded source",
+      "Normalization": "raw"
+    },
+    {
+      "OriginalDocument": "D:\\source\\repos\\ProcedureNet7\\work\\DomicilioAutomationBuild\\obj\\DomicilioAutomationWorker\\release\\.NETCoreApp,Version=v8.0.AssemblyAttributes.cs",
+      "RelativePath": "Generated\\.NETCoreApp,Version=v8.0.AssemblyAttributes.cs",
+      "SHA256": "F7A5D9789C863625E139FF99E1113A503830F6B85A88F6129916DF83AC76B49E",
+      "Provenance": "Runtime worker PDB embedded source",
+      "Normalization": "raw"
+    },
+    {
+      "OriginalDocument": "D:\\source\\repos\\ProcedureNet7\\work\\DomicilioAutomationBuild\\obj\\DomicilioAutomationWorker\\release\\DomicilioAutomationWorker.AssemblyInfo.cs",
+      "RelativePath": "Generated\\DomicilioAutomationWorker.AssemblyInfo.cs",
+      "SHA256": "FD021ED59159B07CFD59A0E42166BFE0C95CEC88A6909BAA2B7DA7C9D5F58F4D",
+      "Provenance": "Runtime worker PDB embedded source",
+      "Normalization": "raw"
+    }
+  ]
+}

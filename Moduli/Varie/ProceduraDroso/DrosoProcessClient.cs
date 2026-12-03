@@ -8,7 +8,7 @@ namespace ProcedureNet7
     internal static class DrosoProcessClient
     {
         public static async Task AnalyzeAsync(string assets, DrosoSession session,
-            IProgress<string> progress, CancellationToken cancellation)
+            IProgress<string> progress, CancellationToken cancellation, DrosoDebugTrace? trace = null)
         {
             cancellation.ThrowIfCancellationRequested();
             if (!session.Documents.Any(d => d.PdfUnreadable || File.Exists(d.Path)))
@@ -24,12 +24,13 @@ namespace ProcedureNet7
             {
                 if (!session.Documents.Any(d => d.PdfUnreadable))
                     throw new InvalidOperationException("Nessun PDF disponibile da analizzare.");
-                progress.Report("Allegati PDF non leggibili rifiutati direttamente: nessuna classificazione avviata.");
+                progress.Report("PDF non leggibili da verificare. Classificazione conclusa.");
                 return;
             }
             assets = Path.GetFullPath(assets);
             progress.Report("Verifica del modello integrato e dei PDF…");
             string checkpoint = await DrosoRuntime.VerifyAssetsAsync(assets, cancellation);
+            trace?.Write("MODELLO DROSO", $"Checkpoint SHA256: {checkpoint}");
             string python = DrosoRuntime.Python(assets), poppler = DrosoRuntime.Poppler(assets);
             string script = Path.Combine(assets, "scripts", "infer_procedure.py");
             if (!File.Exists(script)) throw new FileNotFoundException("Motore di inferenza assente dal pacchetto ProcedureNet7.", script);
@@ -56,7 +57,7 @@ namespace ProcedureNet7
             using var events = new StreamWriter(Path.Combine(run, "events.jsonl"), false, new UTF8Encoding(false)) { AutoFlush = true };
             using var process = Process.Start(start) ?? throw new IOException("Avvio del motore di inferenza non riuscito.");
             var standardError = process.StandardError.ReadToEndAsync();
-            var output = ReadProgressAsync(process.StandardOutput, events, progress);
+            var output = ReadProgressAsync(process.StandardOutput, events, progress, trace);
             void StopProcess(object? sender, EventArgs e)
             {
                 try { if (!process.HasExited) process.Kill(entireProcessTree: true); }
@@ -84,6 +85,7 @@ namespace ProcedureNet7
                 await process.WaitForExitAsync();
                 await output;
                 string errorOutput = await standardError;
+                if (errorOutput.Length > 0) trace?.Write("DROSO · STDERR", errorOutput);
                 if (errorOutput.Length > 0) await File.WriteAllTextAsync(Path.Combine(run, "engine-stderr.log"), errorOutput);
                 cancellation.ThrowIfCancellationRequested();
                 if (process.ExitCode == 2) throw new OperationCanceledException("Analisi annullata dal motore.");
@@ -96,7 +98,9 @@ namespace ProcedureNet7
                 string result = Path.Combine(run, "result.json");
                 if (!File.Exists(result)) throw new InvalidDataException("Il motore non ha prodotto il risultato: " + result);
                 await VerifyInputsAsync(inputs, cancellation);
-                session.ApplyResult(await File.ReadAllTextAsync(result, cancellation), checkpoint, inputs);
+                string resultJson = await File.ReadAllTextAsync(result, cancellation);
+                trace?.Write("DROSO · RISULTATO", resultJson);
+                session.ApplyResult(resultJson, checkpoint, inputs);
                 session.ModelDirectory = Path.Combine(assets, "model");
                 session.Save();
             }
@@ -149,11 +153,12 @@ namespace ProcedureNet7
             return ready.ToArray();
         }
 
-        private static async Task ReadProgressAsync(StreamReader reader, StreamWriter events, IProgress<string> progress)
+        private static async Task ReadProgressAsync(StreamReader reader, StreamWriter events, IProgress<string> progress, DrosoDebugTrace? trace)
         {
             while (await reader.ReadLineAsync() is { } line)
             {
                 await events.WriteLineAsync(line);
+                trace?.Write("DROSO · LOG", line);
                 try
                 {
                     using var document = JsonDocument.Parse(line);

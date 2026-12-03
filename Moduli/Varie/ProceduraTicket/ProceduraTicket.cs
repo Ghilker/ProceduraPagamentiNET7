@@ -44,6 +44,11 @@ namespace ProcedureNet7
                 if (tickets.Rows.Count == 0)
                     throw new Exception("Nessun ticket presente nel file");
 
+                // Sincronizza l'intero file prima dei filtri, inclusi i ticket CHIUSO.
+                Logger.LogInfo(null, "Avvio sincronizzazione iniziale della tabella VALIDAZIONE_TICKET");
+                SyncValidazioneTicket(tickets, CONNECTION!);
+                Logger.LogInfo(null, "Sincronizzazione iniziale della tabella VALIDAZIONE_TICKET completata");
+
                 // Controllo indipendente su tutti i ticket, prima dei filtri ordinari.
                 DataTable violenceReview = TicketViolenceCheck.Build(tickets);
                 string directoryPath = Path.GetDirectoryName(ticketFilePath) ?? AppDomain.CurrentDomain.BaseDirectory;
@@ -54,7 +59,6 @@ namespace ProcedureNet7
                 }
                 tickets = TicketViolenceCheck.SelectUnflagged(tickets);
 
-                // Solo analisi ed esportazione: nessun aggiornamento di VALIDAZIONE_TICKET.
                 tickets = TicketClosureReview.SelectEligible(tickets);
                 if (tickets.Rows.Count == 0)
                 {
@@ -222,6 +226,10 @@ namespace ProcedureNet7
                 Logger.LogInfo(
                     null,
                     $"Classificazione completata. Ticket classificati: {classifiedCount}; da verificare: {lowConfidenceCount}");
+
+                Logger.LogInfo(null, "Sincronizzazione degli argomenti nella tabella VALIDAZIONE_TICKET");
+                SyncTopicsToValidazioneTicket(tickets, CONNECTION!);
+                Logger.LogInfo(null, "Sincronizzazione degli argomenti completata");
 
                 // export
                 DataTable closureReview = TicketClosureReview.Build(tickets, officeRecords);

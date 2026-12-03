@@ -6,6 +6,7 @@ using Docnet.Core.Readers;
 using SixLabors.ImageSharp;
 using SixLabors.ImageSharp.Formats.Jpeg;
 using SixLabors.ImageSharp.PixelFormats;
+using SixLabors.ImageSharp.Processing;
 using Tesseract;
 
 namespace ProcedureNet7
@@ -24,6 +25,9 @@ namespace ProcedureNet7
         private readonly HttpClient? _unlimitedOcrClient;
         private readonly string? _unlimitedOcrUrl;
         private readonly DomicilioUnlimitedOcrCache? _cache;
+        private readonly CancellationToken _cancellation;
+        private readonly Action<string>? _trace;
+        private readonly bool _retryIncompletePages;
         private TesseractEngine? _engine;
         private IDocReader? _document;
         private bool _ownsGate;
@@ -42,13 +46,17 @@ namespace ProcedureNet7
             : this(file, pageCount, unlimitedOcrUrl, unlimitedOcrClient, null) { }
 
         internal DomicilioPdfOcr(byte[] file, int pageCount, string? unlimitedOcrUrl, HttpClient? unlimitedOcrClient,
-            DomicilioUnlimitedOcrCache? cache)
+            DomicilioUnlimitedOcrCache? cache, CancellationToken cancellation = default, Action<string>? trace = null,
+            bool retryIncompletePages = false)
         {
             _file = file;
             _pageCount = pageCount;
             _unlimitedOcrUrl = unlimitedOcrUrl;
             _unlimitedOcrClient = unlimitedOcrClient;
             _cache = cache;
+            _cancellation = cancellation;
+            _trace = trace;
+            _retryIncompletePages = retryIncompletePages;
         }
 
         public (string Text, string? Warning) ReadPage(int pageNumber)
@@ -57,11 +65,13 @@ namespace ProcedureNet7
             {
                 if (_unlimitedOcrPages == null)
                 {
-                    var cache = _cache ?? DomicilioUnlimitedOcrCache.ForEndpoint(_unlimitedOcrUrl, _unlimitedOcrClient);
+                    // Droso section retries produce a different transcription; do not share it with domicilio's cache.
+                    var cache = _trace == null && !_retryIncompletePages ? _cache ?? DomicilioUnlimitedOcrCache.ForEndpoint(_unlimitedOcrUrl, _unlimitedOcrClient) : null;
+                    if (_trace != null) _trace("Cache disattivata per registrare la risposta effettiva del modello.");
                     if (cache == null) _unlimitedOcrPages = ReadWithUnlimitedOcr(_unlimitedOcrUrl);
                     else
                     {
-                        _unlimitedOcrPages = cache.Read(_file, _pageCount, () => ReadWithUnlimitedOcr(_unlimitedOcrUrl), out var reused);
+                        _unlimitedOcrPages = cache.Read(_file, _pageCount, () => ReadWithUnlimitedOcr(_unlimitedOcrUrl), out var reused, _cancellation);
                         UsedCachedTranscription = reused;
                     }
                 }
@@ -139,6 +149,7 @@ namespace ProcedureNet7
 
                 for (var index = 0; index < _pageCount; index++)
                 {
+                    _cancellation.ThrowIfCancellationRequested();
                     using var image = RenderPage(index + 1, fitPixelLimit: true);
                     if (image == null)
                     {
@@ -149,6 +160,7 @@ namespace ProcedureNet7
 
                     using var buffer = new MemoryStream();
                     image.SaveAsJpeg(buffer, new JpegEncoder { Quality = 85 });
+                    _trace?.Invoke($"Pagina {index + 1}: immagine {image.Width} × {image.Height}, JPEG {buffer.Length} byte, risoluzione di partenza {Dpi} DPI.");
                     if (images.Count == maxPagesPerBatch || imageBytes + buffer.Length > MaxUnlimitedOcrImageBytes)
                         FlushBatch();
                     if (buffer.Length > MaxUnlimitedOcrImageBytes)
@@ -162,8 +174,9 @@ namespace ProcedureNet7
                 }
                 FlushBatch();
             }
-            catch (Exception)
+            catch (Exception ex) when (!_cancellation.IsCancellationRequested)
             {
+                _trace?.Invoke("Errore nella preparazione delle pagine:\n" + ex);
                 for (var index = 0; index < result.Length; index++)
                     if (result[index].Text == null)
                         result[index] = (string.Empty, "Impossibile preparare la pagina del PDF per Unlimited-OCR.");
@@ -174,7 +187,10 @@ namespace ProcedureNet7
         private void ReadUnlimitedBatch(string endpoint, List<byte[]> images, int firstPage,
             (string Text, string? Warning)[] result)
         {
-            var (pages, warning, truncated) = DomicilioUnlimitedOcr.ReadDocument(endpoint, images, _unlimitedOcrClient);
+            Action<string>? trace = _trace == null ? null : message =>
+                _trace($"Pagine {firstPage + 1}–{firstPage + images.Count}. {message}");
+            var (pages, warning, truncated) = DomicilioUnlimitedOcr.ReadDocument(endpoint, images, _unlimitedOcrClient, _cancellation, trace);
+            if (warning != null) _trace?.Invoke($"Pagine {firstPage + 1}–{firstPage + images.Count}: {warning}");
             if (truncated && images.Count > 1)
             {
                 var half = images.Count / 2;
@@ -186,15 +202,44 @@ namespace ProcedureNet7
             for (var index = 0; index < images.Count; index++)
             {
                 var text = pages?[index];
+                if (_retryIncompletePages && (truncated || pages != null && string.IsNullOrWhiteSpace(text)))
+                    text = ReadPageInSections(endpoint, images[index], firstPage + index + 1) ?? text;
                 result[firstPage + index] = string.IsNullOrWhiteSpace(text)
                     ? (string.Empty, warning ?? "Unlimited-OCR non ha riconosciuto testo nella pagina.")
                     : (text, null);
             }
         }
 
+        private string? ReadPageInSections(string endpoint, byte[] jpeg, int pageNumber)
+        {
+            _trace?.Invoke($"Pagina {pageNumber}: nuovo tentativo OCR su due sezioni sovrapposte.");
+            using var image = SixLabors.ImageSharp.Image.Load<Bgra32>(jpeg);
+            bool vertical = image.Height >= image.Width;
+            int length = vertical ? image.Height : image.Width;
+            if (length < 20) return null;
+            int middle = length / 2;
+            int overlap = Math.Max(1, length / 20);
+            var rectangles = vertical
+                ? new[] { new SixLabors.ImageSharp.Rectangle(0, 0, image.Width, middle + overlap), new SixLabors.ImageSharp.Rectangle(0, middle - overlap, image.Width, length - middle + overlap) }
+                : new[] { new SixLabors.ImageSharp.Rectangle(0, 0, middle + overlap, image.Height), new SixLabors.ImageSharp.Rectangle(middle - overlap, 0, length - middle + overlap, image.Height) };
+            var texts = new List<string>();
+            foreach (var rectangle in rectangles)
+            {
+                _cancellation.ThrowIfCancellationRequested();
+                using var section = image.Clone(context => context.Crop(rectangle));
+                using var buffer = new MemoryStream();
+                section.SaveAsJpeg(buffer, new JpegEncoder { Quality = 85 });
+                var (pages, warning, _) = DomicilioUnlimitedOcr.ReadDocument(endpoint, new[] { buffer.ToArray() },
+                    _unlimitedOcrClient, _cancellation, _trace);
+                if (warning != null || pages == null || string.IsNullOrWhiteSpace(pages[0])) return null;
+                texts.Add(pages[0]);
+            }
+            return string.Join("\n", texts);
+        }
+
         private void OpenForRendering()
         {
-            Gate.Wait();
+            Gate.Wait(_cancellation);
             _ownsGate = true;
             _document = DocLib.Instance.GetDocReader(_file, new PageDimensions(Dpi / 72d));
         }

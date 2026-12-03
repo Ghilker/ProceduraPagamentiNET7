@@ -4,6 +4,7 @@ using System.Data.SqlTypes;
 using System.Diagnostics;
 using System.Security.Cryptography;
 using System.Text;
+using System.Text.Json;
 
 namespace ProcedureNet7
 {
@@ -22,6 +23,13 @@ namespace ProcedureNet7
             session.SourceDatabase = connection.Database;
             session.SourceServer = connection.DataSource;
             session.FilesDatabase = filesDatabase;
+            using (var reasons = connection.CreateCommand())
+            {
+                reasons.CommandText = "SELECT Descrizione FROM dbo.Tipologie_Motivi_Richiesta_PS WHERE Descrizione IS NOT NULL";
+                using var lookup = await reasons.ExecuteReaderAsync(cancellation);
+                session.PermitReasons.Clear();
+                while (await lookup.ReadAsync(cancellation)) session.PermitReasons.Add(lookup.GetString(0).Trim());
+            }
             var selectionTime = Stopwatch.StartNew();
             progress.Report("Selezione degli allegati pendenti nelle coorti dell'estrazione mail…");
             using (var reader = await selectionCommand.ExecuteReaderAsync(cancellation))
@@ -37,6 +45,12 @@ namespace ProcedureNet7
                         Bytes = reader.IsDBNull(7) ? 0 : reader.GetInt64(7),
                         SelectedStatusId = reader.GetInt32(9)
                     };
+                    if (!reader.IsDBNull(10))
+                    {
+                        string declaration = reader.GetString(10);
+                        document.Declaration = JsonSerializer.Deserialize<DrosoDeclaration>(declaration);
+                        document.DeclarationHash = Convert.ToHexString(SHA256.HashData(Encoding.Unicode.GetBytes(declaration)));
+                    }
                     if (reader.GetInt64(5) != 1) document.Error = "Collegamento al file assente o non univoco.";
                     else if (reader.GetInt32(8) != 1 || document.DeclaredLabel.Length == 0) document.Error = "Studente o categoria non coerenti negli archivi.";
                     else if (document.Bytes < 1) document.RejectUnreadablePdf("PDF non leggibile: allegato vuoto.");
@@ -76,14 +90,34 @@ WHERE id_allegato=@file AND Id_Allegato_Adisu=@id AND cod_fiscale=@cf
                     await output.WriteAsync(buffer.AsMemory(0, count), token);
                 }
             }, progress, cancellation);
+            session.FreshExtraction = true;
         }
 
-        private static string ArchiveTableName(string filesDatabase)
+        internal static string ArchiveTableName(string filesDatabase)
         {
             if (string.IsNullOrWhiteSpace(filesDatabase) || filesDatabase.Length > 128)
                 throw new ArgumentException("Indicare il database degli allegati (massimo 128 caratteri).", nameof(filesDatabase));
             return "[" + filesDatabase.Replace("]", "]]") + "].DIRSTUDIO.ALLEGATI";
         }
+
+        // The same ordered snapshot is re-read inside the write transaction, including identity,
+        // in-place edits, version changes and the description behind the declared permit reason.
+        internal const string DeclarationSql = @"
+SELECT TOP (1) p.Id_Specifiche_permesso_soggiorno AS VersionId,p.Data_validita AS VersionDate,
+    p.Tipo_documento AS CategoryCode,p.Tipo_permesso AS PermitType,m.Descrizione AS PermitReason,
+    p.Motivazione_permesso AS ReasonCode,p.Num_documento AS Number,p.EnteRilascio AS Issuer,
+    CONVERT(char(10),p.DataRilascioPassaporto,23) AS Issued,CONVERT(char(10),p.Data_scadenza,23) AS Expiry,
+    CONVERT(char(10),p.Data_richiesta_rilascio_rinnovo,23) AS Requested,CONVERT(char(10),p.Data_appuntamento,23) AS Appointment,
+    p.Numero_Assicurata AS PostalNumber,p.Codice_Username AS PostalCode,p.Num_Passaporto_Riferimento AS Passport,
+    p.cod_motivazione_aggiornamento_richiesta_rilascio AS ReceiptException,
+    st.Nome AS FirstName,st.Cognome AS Surname,CONVERT(char(10),st.Data_nascita,23) AS Birth,
+    (SELECT COUNT(*) FROM dbo.Specifiche_permesso_soggiorno q WHERE q.id_allegato=p.id_allegato
+       AND q.Data_validita=p.Data_validita) AS VersionsAtDate
+FROM dbo.Specifiche_permesso_soggiorno p JOIN dbo.Studente st ON st.Cod_fiscale=p.Cod_fiscale
+LEFT JOIN dbo.Tipologie_Motivi_Richiesta_PS m ON m.Cod_Motivo=p.Motivazione_permesso
+WHERE p.id_allegato=s.Id_allegato AND p.Cod_fiscale=s.cf
+  AND NOT EXISTS (SELECT 1 FROM dbo.Specifiche_permesso_soggiorno newer WHERE newer.id_allegato=p.id_allegato AND newer.Data_validita>p.Data_validita)
+ORDER BY p.Data_validita DESC,p.Id_Specifiche_permesso_soggiorno DESC FOR JSON PATH, WITHOUT_ARRAY_WRAPPER";
 
         internal static SqlCommand CreateSelectionCommand(SqlConnection connection, string filesDatabase, int maximum,
             DateTime? startDate = null, DateTime? endDate = null)
@@ -129,7 +163,7 @@ WHERE id_allegato=@file AND Id_Allegato_Adisu=@id AND cod_fiscale=@cf
 SELECT " + (maximum == 0 ? "" : "TOP (@maximum) ") + @"s.Id_allegato,s.cf,s.tipo,s.coorte,sa.data_validita,
     f.file_count,f.file_id,f.byte_count,
     CASE WHEN s.cf=s.cf_max AND s.tipo=s.tipo_max AND f.cf=s.cf AND f.cf_max=s.cf THEN 1 ELSE 0 END consistent,
-    sa.Id_STATUS_ALLEGATI
+    sa.Id_STATUS_ALLEGATI, (" + DeclarationSql + @")
 FROM selected s
 CROSS APPLY (SELECT TOP (1) cod_status,data_validita,Id_STATUS_ALLEGATI FROM STATUS_ALLEGATI
     WHERE id_allegato=s.Id_allegato AND data_fine_validita IS NULL

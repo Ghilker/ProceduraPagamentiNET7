@@ -368,6 +368,7 @@ work/DomicilioAutomationBuild/
 work/DomicilioAutomationPublish/
 work/DomicilioAutomationBackendHarnessBuild/
 work/DomicilioAutomationBackend/
+work/auto-domicilio-*/
 work/domicilio-*.log
 
 # Local large binaries and model files

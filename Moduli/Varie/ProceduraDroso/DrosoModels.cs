@@ -36,21 +36,55 @@ namespace ProcedureNet7
         public string StatusUpdateNote { get; set; } = "";
         public DateTime? MessageSentAt { get; set; }
         public string MessageUpdateNote { get; set; } = "";
-        public string ProposedStatus => !AnalysisCompleted ? ""
-            : !PdfUnreadable && Error.Length == 0 && Predicted is "PASSAPORTO" or "RICEVUTA" or "PERMESSO_SOGGIORNO"
-                && Confidence is double score && double.IsFinite(score) && score > .90 && score <= 1
-                ? "02" : "04";
-        public string StatusReason => ProposedStatus == "04" ? (PdfUnreadable ? "PDF non leggibile" : "non riconosciuto") : "";
+        public DrosoDeclaration? Declaration { get; set; }
+        public string DeclarationHash { get; set; } = "";
+        public List<DrosoField> Fields { get; set; } = new();
+        public Dictionary<string, string> FieldReviews { get; set; } = new();
+        internal static string ReviewKey(DrosoField field) => JsonSerializer.Serialize(field);
+        internal string FieldNote(DrosoField field) => FieldReviews.GetValueOrDefault(ReviewKey(field), "");
+        public string VerificationNote { get; set; } = "";
+        public bool RetryOcr { get; set; }
+        public bool MixedDocuments { get; set; }
+        public string OfficeOutcome { get; set; } = "";
+        public decimal? OfficeMinutes { get; set; }
+        public decimal? AssistedMinutes { get; set; }
+        internal bool ClassificationMatches => AnalysisCompleted && !PdfUnreadable && Error.Length == 0 && !NeedsReview
+            && Predicted is "PASSAPORTO" or "RICEVUTA" or "PERMESSO_SOGGIORNO"
+            && Predicted == DeclaredLabel && (CorrectedLabel.Length == 0 || CorrectedLabel == Predicted)
+            && Confidence is > .90 and <= 1;
+        internal DateTime? PassportExpiry => Fields.FirstOrDefault(f => f.Campo == DrosoFieldVerification.PassportExpiryField) is { } field
+            ? DrosoFieldVerification.ReadDate(field.Letto) : null;
+        private bool HasCorrections => Fields.Any(f => f.Esito == DrosoFieldOutcome.DaRettificare);
+        public string ProposedStatus => MixedDocuments && AnalysisCompleted && !PdfUnreadable && Error.Length == 0
+            && Declaration is { VersionId: > 0, VersionsAtDate: 1 }
+            && DrosoSession.Category(Declaration.CategoryCode?.Trim() ?? "") == DeclaredLabel
+            && !RetryOcr ? "04"
+            : ClassificationMatches && Declaration != null && !RetryOcr && VerificationNote.Length == 0
+            && Fields is { Count: > 0 } && Fields.All(f => f.Esito is DrosoFieldOutcome.Coincide or DrosoFieldOutcome.NonApplicabile ||
+                f.Esito == DrosoFieldOutcome.DaRettificare && !string.IsNullOrEmpty(f.ValoreArchivio))
+            && (DeclaredLabel != "PASSAPORTO" || PassportExpiry >= DateTime.Today
+                && Fields.Any(f => f.Campo == "Nome" && f.Esito == DrosoFieldOutcome.Coincide)
+                && Fields.Any(f => f.Campo == "Cognome" && f.Esito == DrosoFieldOutcome.Coincide))
+            && Fields.Any(f => f.Esito == DrosoFieldOutcome.Coincide) ? "05" : "";
+        public string StatusReason => MixedDocuments ? "Più tipologie di documento nello stesso file." +
+            (VerificationNote.Length > 0 ? " " + VerificationNote : "") :
+            VerificationNote.Length > 0 ? VerificationNote : Error.Length > 0 ? Error :
+            DeclaredLabel == "PASSAPORTO" && PassportExpiry is DateTime expiry && expiry < DateTime.Today ? $"Passaporto scaduto il {expiry:dd/MM/yyyy}." :
+            DeclaredLabel == "PASSAPORTO" && Fields.Count > 0 && Fields.All(f => f.Esito == DrosoFieldOutcome.Coincide || f.Esito == DrosoFieldOutcome.NonApplicabile)
+                && PassportExpiry == null ? "Rianalizzare il passaporto per verificare titolare e scadenza." :
+            string.Join(", ", Fields.Where(f => f.Esito is DrosoFieldOutcome.Discordante or DrosoFieldOutcome.NonVerificabile).Select(f => f.Campo).Distinct());
         public string FileName => System.IO.Path.GetFileName(Path);
         public string CategoriaCaricata => DrosoSession.Label(DeclaredLabel);
         public string CategoriaProposta => DrosoSession.Label(Predicted);
         public string Revisione => DrosoSession.Label(CorrectedLabel);
-        public string Esito => AppliedStatus == "02" ? "02 — In lavorazione"
-            : AppliedStatus == "04" ? "04 — Respinto: " + (PdfUnreadable ? "PDF non leggibile" : "non riconosciuto")
+        public string Esito => AppliedStatus == "05" ? (HasCorrections ? "05 — Validato con rettifiche" : "05 — Validato")
+            : AppliedStatus == "02" ? "02 — In lavorazione (storico)"
+            : AppliedStatus == "04" ? "04 — Respinto"
+            : RetryOcr ? "Da riprovare · " + VerificationNote
             : StatusUpdateNote.Length > 0 ? StatusUpdateNote
-            : ProposedStatus == "02" ? "02 — In lavorazione (da salvare)"
-            : ProposedStatus == "04" ? "04 — Respinto: " + StatusReason + " (da salvare)"
-            : Error.Length > 0 ? "Errore: elaborazione non completata" : "Da analizzare";
+            : ProposedStatus == "04" ? "Da rifiutare (04) · Più tipologie di documento nello stesso file"
+            : ProposedStatus == "05" ? (HasCorrections ? "Validabile (05) con rettifiche" : "Validabile (05)")
+            : AnalysisCompleted || Error.Length > 0 ? "Da verificare · " + StatusReason : "Da analizzare";
 
         public void RejectUnreadablePdf(string reason)
         {
@@ -67,6 +101,7 @@ namespace ProcedureNet7
 
     public sealed class DrosoSession
     {
+        internal bool FreshExtraction { get; set; }
         public int Version { get; set; } = 1;
         public string Directory { get; set; } = "";
         public string ModelDirectory { get; set; } = "";
@@ -74,6 +109,7 @@ namespace ProcedureNet7
         public string SourceDatabase { get; set; } = "";
         public string SourceServer { get; set; } = "";
         public string FilesDatabase { get; set; } = "";
+        public List<string> PermitReasons { get; set; } = new();
         public List<DrosoDocument> Documents { get; set; } = new();
         public static readonly JsonSerializerOptions JsonOptions = new() { WriteIndented = true, PropertyNameCaseInsensitive = true };
 
@@ -110,7 +146,8 @@ namespace ProcedureNet7
         {
             var result = JsonSerializer.Deserialize<DrosoSession>(File.ReadAllText(path), JsonOptions)
                 ?? throw new InvalidDataException("Sessione vuota.");
-            if (result.Version != 1 || result.Documents == null || result.Documents.Any(d => d == null))
+            if (result.Version != 1 || result.Documents == null || result.Documents.Any(d => d == null || d.Fields == null ||
+                d.FieldReviews == null || d.Fields.Any(f => f == null)))
                 throw new InvalidDataException("Formato sessione non supportato.");
             result.Directory = System.IO.Path.GetDirectoryName(System.IO.Path.GetFullPath(path))!;
             return result;
@@ -167,13 +204,16 @@ namespace ProcedureNet7
                 return "\"" + value.Replace("\"", "\"\"") + "\"";
             }
             using var output = new StreamWriter(path, false, new UTF8Encoding(true));
-            output.WriteLine("IdAllegato;CodiceFiscale;Coorte;File;CategoriaCaricata;CategoriaProposta;Punteggio;Pagine;Esito;RevisioneLocale;Errore;Sha256;StatoProposto;Motivo;StatoSalvato;IdStatoSalvato;MessaggioInviatoIl;NotaMessaggio");
+            output.WriteLine("IdAllegato;CodiceFiscale;Coorte;File;CategoriaCaricata;CategoriaProposta;Punteggio;Pagine;Esito;RevisioneLocale;Errore;Sha256;StatoProposto;Motivo;StatoSalvato;IdStatoSalvato;MessaggioInviatoIl;NotaMessaggio;ComunicazionePrevista;Confronti;EsitoUfficio;MinutiManuali;MinutiAssistiti");
             foreach (var d in Documents)
                 output.WriteLine(string.Join(";", new[] { d.IdAllegato.ToString(CultureInfo.InvariantCulture), d.CodiceFiscale,
                     d.Coorte, d.Path, d.CategoriaCaricata, d.CategoriaProposta, d.Confidence?.ToString("R", CultureInfo.InvariantCulture) ?? "",
                     d.Pages.ToString(CultureInfo.InvariantCulture), d.Esito, d.Revisione, d.Error, d.Sha256,
                     d.ProposedStatus, d.StatusReason, d.AppliedStatus, d.AppliedStatusId?.ToString(CultureInfo.InvariantCulture) ?? "",
-                    d.MessageSentAt?.ToString("O", CultureInfo.InvariantCulture) ?? "", d.MessageUpdateNote }.Select(Cell)));
+                    d.MessageSentAt?.ToString("O", CultureInfo.InvariantCulture) ?? "", d.MessageUpdateNote,
+                    DrosoMessageRepository.BuildMessage(new[] { d }),
+                    string.Join("\n", d.Fields.Select(f => $"{f.Campo} | {f.Dichiarato} | {f.Letto} | pag. {f.Pagina} | {f.Esito} | {f.Evidenza} | {d.FieldNote(f)}")),
+                    d.OfficeOutcome, d.OfficeMinutes?.ToString(CultureInfo.CurrentCulture) ?? "", d.AssistedMinutes?.ToString(CultureInfo.CurrentCulture) ?? "" }.Select(Cell)));
         }
     }
 

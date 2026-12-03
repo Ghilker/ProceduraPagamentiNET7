@@ -8,6 +8,10 @@ namespace ProcedureNet7
 {
     internal static class DomicilioUnlimitedOcr
     {
+        private const string HttpFailure = "Il servizio Unlimited-OCR ha restituito un errore HTTP. Verificare manualmente il documento.";
+        private const string TransportFailure = "Impossibile completare la lettura Unlimited-OCR del documento. Verificare manualmente il documento.";
+        internal static bool IsServiceFailure(string? warning) =>
+            warning == HttpFailure || warning == TransportFailure;
         private const string ModelName = "Unlimited-OCR-2";
         private const int MaxResponseBytes = 8 * 1024 * 1024;
         private const string InvalidResponse = "La risposta Unlimited-OCR è incompleta o non rispetta il formato e il numero delle pagine attesi. Verificare manualmente il documento.";
@@ -58,7 +62,8 @@ namespace ProcedureNet7
         }
 
         internal static (string[]? Pages, string? Warning, bool Truncated) ReadDocument(string endpoint,
-            IReadOnlyList<byte[]> jpegPages, HttpClient? client = null)
+            IReadOnlyList<byte[]> jpegPages, HttpClient? client = null, CancellationToken token = default,
+            Action<string>? trace = null)
         {
             var uri = GetEndpoint(endpoint);
             if (uri == null)
@@ -82,32 +87,70 @@ namespace ProcedureNet7
                     images_config = new { crop_mode = true },
                     stream = false
                 };
+                trace?.Invoke($"Richiesta a {ModelName}. Pagine: {jpegPages.Count}, max_tokens: {payload.max_tokens}, modalità riquadri: {payload.images_config.crop_mode}.");
                 using var request = new HttpRequestMessage(HttpMethod.Post, uri)
                 {
                     Content = new StringContent(JsonSerializer.Serialize(payload), Encoding.UTF8, "application/json")
                 };
-                using var cancellation = new CancellationTokenSource(TimeSpan.FromMinutes(5));
+                using var cancellation = CancellationTokenSource.CreateLinkedTokenSource(token);
+                cancellation.CancelAfter(TimeSpan.FromMinutes(5));
                 using var response = (client ?? Client).SendAsync(request, HttpCompletionOption.ResponseHeadersRead,
                     cancellation.Token).GetAwaiter().GetResult();
-                if (!response.IsSuccessStatusCode)
-                    return (null, "Il servizio Unlimited-OCR ha restituito un errore HTTP. Verificare manualmente il documento.", false);
-                if (response.Content.Headers.ContentLength > MaxResponseBytes)
+                if (!response.IsSuccessStatusCode && trace == null)
+                    return (null, HttpFailure, false);
+                if (response.Content.Headers.ContentLength > MaxResponseBytes && trace == null)
+                {
                     return (null, InvalidResponse, false);
+                }
                 using var stream = response.Content.ReadAsStreamAsync(cancellation.Token).GetAwaiter().GetResult();
                 using var buffer = new MemoryStream();
                 var chunk = new byte[8192];
                 int count;
-                while ((count = stream.ReadAsync(chunk.AsMemory(), cancellation.Token).GetAwaiter().GetResult()) != 0)
+                try
                 {
-                    if (buffer.Length + count > MaxResponseBytes) return (null, InvalidResponse, false);
-                    buffer.Write(chunk, 0, count);
+                    while ((count = stream.ReadAsync(chunk.AsMemory(), cancellation.Token).GetAwaiter().GetResult()) != 0)
+                    {
+                        if (buffer.Length + count > MaxResponseBytes)
+                        {
+                            if (trace != null)
+                            {
+                                trace($"HTTP {(int)response.StatusCode}. Risposta oltre il limite di {MaxResponseBytes} byte: il contenuto viene registrato per intero a frammenti.");
+                                var decoder = Encoding.UTF8.GetDecoder();
+                                var chars = new char[Encoding.UTF8.GetMaxCharCount((int)buffer.Length)];
+                                void SaveFragment(byte[] bytes, int length, bool flush)
+                                {
+                                    int written = decoder.GetChars(bytes, 0, length, chars, 0, flush);
+                                    if (written > 0) trace("Frammento della risposta OCR:\n" + new string(chars, 0, written));
+                                }
+                                byte[] first = buffer.ToArray();
+                                SaveFragment(first, first.Length, false);
+                                SaveFragment(chunk, count, false);
+                                while ((count = stream.ReadAsync(chunk.AsMemory(), cancellation.Token).GetAwaiter().GetResult()) != 0)
+                                    SaveFragment(chunk, count, false);
+                                SaveFragment(Array.Empty<byte>(), 0, true);
+                            }
+                            return (null, InvalidResponse, false);
+                        }
+                        buffer.Write(chunk, 0, count);
+                    }
                 }
+                catch (Exception ex) when (ex is IOException or OperationCanceledException)
+                {
+                    if (buffer.Length > 0) trace?.Invoke("Risposta ricevuta prima dell'interruzione:\n" + Encoding.UTF8.GetString(buffer.ToArray()));
+                    throw;
+                }
+                trace?.Invoke($"HTTP {(int)response.StatusCode}. Risposta del modello:\n" + Encoding.UTF8.GetString(buffer.ToArray()));
+                if (!response.IsSuccessStatusCode) return (null, HttpFailure, false);
                 using var json = JsonDocument.Parse(buffer.ToArray());
                 var root = json.RootElement;
                 if (root.ValueKind != JsonValueKind.Object || !root.TryGetProperty("choices", out var choices) ||
                     choices.ValueKind != JsonValueKind.Array || choices.GetArrayLength() != 1)
                     return (null, InvalidResponse, false);
                 var choice = choices[0];
+                if (trace != null && choice.ValueKind == JsonValueKind.Object &&
+                    choice.TryGetProperty("message", out var rawMessage) && rawMessage.ValueKind == JsonValueKind.Object &&
+                    rawMessage.TryGetProperty("content", out var rawText) && rawText.ValueKind == JsonValueKind.String)
+                    trace("Testo generato dal modello, anche se incompleto:\n" + rawText.GetString());
                 if (choice.ValueKind != JsonValueKind.Object || !choice.TryGetProperty("finish_reason", out var finish) ||
                     finish.ValueKind != JsonValueKind.String)
                     return (null, InvalidResponse, false);
@@ -123,7 +166,9 @@ namespace ProcedureNet7
             catch (Exception ex) when (ex is HttpRequestException or IOException or OperationCanceledException or
                 JsonException or RegexMatchTimeoutException)
             {
-                return (null, "Impossibile completare la lettura Unlimited-OCR del documento. Verificare manualmente il documento.", false);
+                trace?.Invoke("Errore durante la richiesta OCR:\n" + ex);
+                token.ThrowIfCancellationRequested();
+                return (null, TransportFailure, false);
             }
         }
 
