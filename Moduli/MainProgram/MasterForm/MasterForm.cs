@@ -242,6 +242,9 @@ namespace ProcedureNet7
                             FormPremiLaurea premiLaurea = new FormPremiLaurea(this);
                             ShowFormInPanel(premiLaurea);
                             break;
+                        case ProcedureVarie.VincitoriContributoIntegrativo:
+                            ShowFormInPanel(new FormVincitoriContributoIntegrativo(this));
+                            break;
                         case ProcedureVarie.GenerazioneFileRevoche:
                             FormGenerazioneFileRevoche generazioneFileRevoche = new FormGenerazioneFileRevoche(this);
                             ShowFormInPanel(generazioneFileRevoche);
@@ -392,6 +395,8 @@ namespace ProcedureNet7
             ProceduraPremiLaurea,
             [ProcedureCategory("Varie", "Programmatore")]
             GenerazioneFileRevoche,
+            [ProcedureCategory("Varie", "Funzionario")]
+            VincitoriContributoIntegrativo,
         }
 
         public enum ProcedureVerifiche

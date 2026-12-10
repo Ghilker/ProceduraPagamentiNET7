@@ -45,6 +45,9 @@ namespace ProcedureNet7
         public string VerificationNote { get; set; } = "";
         public bool RetryOcr { get; set; }
         public bool MixedDocuments { get; set; }
+        public bool WrongCategory { get; set; }
+        public bool NonSubstituteSlip { get; set; }
+        public bool WrongCategoryWithUnreadablePages { get; set; }
         public string OfficeOutcome { get; set; } = "";
         public decimal? OfficeMinutes { get; set; }
         public decimal? AssistedMinutes { get; set; }
@@ -55,21 +58,23 @@ namespace ProcedureNet7
         internal DateTime? PassportExpiry => Fields.FirstOrDefault(f => f.Campo == DrosoFieldVerification.PassportExpiryField) is { } field
             ? DrosoFieldVerification.ReadDate(field.Letto) : null;
         private bool HasCorrections => Fields.Any(f => f.Esito == DrosoFieldOutcome.DaRettificare);
-        public string ProposedStatus => MixedDocuments && AnalysisCompleted && !PdfUnreadable && Error.Length == 0
+        public string ProposedStatus => (MixedDocuments || WrongCategory) && AnalysisCompleted && !PdfUnreadable && Error.Length == 0
             && Declaration is { VersionId: > 0, VersionsAtDate: 1 }
             && DrosoSession.Category(Declaration.CategoryCode?.Trim() ?? "") == DeclaredLabel
             && !RetryOcr ? "04"
             : ClassificationMatches && Declaration != null && !RetryOcr && VerificationNote.Length == 0
             && Fields is { Count: > 0 } && Fields.All(f => f.Esito is DrosoFieldOutcome.Coincide or DrosoFieldOutcome.NonApplicabile ||
                 f.Esito == DrosoFieldOutcome.DaRettificare && !string.IsNullOrEmpty(f.ValoreArchivio))
-            && (DeclaredLabel != "PASSAPORTO" || PassportExpiry >= DateTime.Today
+            && (DeclaredLabel != "PASSAPORTO" || PassportExpiry.HasValue
                 && Fields.Any(f => f.Campo == "Nome" && f.Esito == DrosoFieldOutcome.Coincide)
                 && Fields.Any(f => f.Campo == "Cognome" && f.Esito == DrosoFieldOutcome.Coincide))
             && Fields.Any(f => f.Esito == DrosoFieldOutcome.Coincide) ? "05" : "";
         public string StatusReason => MixedDocuments ? "Più tipologie di documento nello stesso file." +
             (VerificationNote.Length > 0 ? " " + VerificationNote : "") :
+            NonSubstituteSlip && WrongCategory ? "Tagliando della Questura che non sostituisce la copia del permesso di soggiorno." :
+            WrongCategory ? $"Documento {CategoriaProposta} caricato nella sezione {CategoriaCaricata}." +
+                (WrongCategoryWithUnreadablePages ? " Altre pagine non verificate; il file è comunque incompatibile con la categoria." : "") :
             VerificationNote.Length > 0 ? VerificationNote : Error.Length > 0 ? Error :
-            DeclaredLabel == "PASSAPORTO" && PassportExpiry is DateTime expiry && expiry < DateTime.Today ? $"Passaporto scaduto il {expiry:dd/MM/yyyy}." :
             DeclaredLabel == "PASSAPORTO" && Fields.Count > 0 && Fields.All(f => f.Esito == DrosoFieldOutcome.Coincide || f.Esito == DrosoFieldOutcome.NonApplicabile)
                 && PassportExpiry == null ? "Rianalizzare il passaporto per verificare titolare e scadenza." :
             string.Join(", ", Fields.Where(f => f.Esito is DrosoFieldOutcome.Discordante or DrosoFieldOutcome.NonVerificabile).Select(f => f.Campo).Distinct());
@@ -82,7 +87,7 @@ namespace ProcedureNet7
             : AppliedStatus == "04" ? "04 — Respinto"
             : RetryOcr ? "Da riprovare · " + VerificationNote
             : StatusUpdateNote.Length > 0 ? StatusUpdateNote
-            : ProposedStatus == "04" ? "Da rifiutare (04) · Più tipologie di documento nello stesso file"
+            : ProposedStatus == "04" ? "Da rifiutare (04) · " + StatusReason
             : ProposedStatus == "05" ? (HasCorrections ? "Validabile (05) con rettifiche" : "Validabile (05)")
             : AnalysisCompleted || Error.Length > 0 ? "Da verificare · " + StatusReason : "Da analizzare";
 

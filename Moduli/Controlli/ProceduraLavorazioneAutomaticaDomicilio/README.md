@@ -12,6 +12,8 @@ Il componente riceve la stringa originale conservata in memoria al collegamento,
 
 ## Esiti CSV
 
+Al termine della lavorazione effettiva, dopo il salvataggio del CSV delle istanze, viene chiamata l’API di verifica SerbencoWEB per ogni codice fiscale con almeno un’istanza `ACCOLTA`. Le chiamate sono sequenziali e usano la domanda LZ/L2 dell’anno selezionato. Il file con suffisso `.Verifica_Serbenco.csv`, nella cartella dell’export, registra una riga per studente con le istanze accolte, l’esito `OK` o `NOK` e il dettaglio. In caso di timeout, il dettaglio indica che l’esito è da accertare in SerbencoWEB prima di un eventuale rilancio. Una domanda mancante o ambigua è registrata come `NOK` con il motivo. La simulazione non avvia la verifica.
+
 - `IDONEA`: controlli superati in simulazione, nessuna modifica.
 - `IDONEA_CON_CORREZIONI`: proposta documentata di correzione che supera tutti i controlli dopo la rivalidazione completa; nessuna modifica in simulazione.
 - `ACCOLTA`: accoglimento effettivo confermato.

@@ -1,3 +1,4 @@
+using System.Data;
 using System.Data.SqlClient;
 using System.Globalization;
 using System.Net;
@@ -7,6 +8,8 @@ using System.Text.Json;
 using System.Xml.Linq;
 
 namespace ProcedureNet7;
+
+internal sealed record EsitoVerificaSerbenco(string CodiceFiscale, bool Ok, string Dettaglio);
 
 internal sealed class VerificaSerbencoApi
 {
@@ -22,6 +25,13 @@ internal sealed class VerificaSerbencoApi
         this.endpoint = endpoint;
         client.DefaultRequestHeaders.Add("X-Serbenco-Verifica-Key", chiave);
     }
+
+    internal static HttpClient CreaClient() =>
+        new(new HttpClientHandler { AllowAutoRedirect = false, UseCookies = false })
+        {
+            Timeout = TimeSpan.FromMinutes(2),
+            MaxResponseContentBufferSize = 32768
+        };
 
     internal static VerificaSerbencoApi DaAmbiente(HttpClient client, SqlConnection connessione)
     {
@@ -57,8 +67,47 @@ internal sealed class VerificaSerbencoApi
     private static string? ImpostazionePostazione(string nome) =>
         Environment.GetEnvironmentVariable(nome) ?? Environment.GetEnvironmentVariable(nome, EnvironmentVariableTarget.User);
 
-    internal async Task<EsitoVerificaExcel> VerificaAsync(string cf, int idDomanda)
+    private static bool CodiceValido(string codice) =>
+        codice.Length == 16 && codice.All(char.IsAsciiLetterOrDigit);
+
+    internal static async Task<Dictionary<string, int?>> LeggiDomandeAsync(
+        SqlConnection connessione, string anno, IEnumerable<string> codici)
     {
+        var domande = new Dictionary<string, int?>(StringComparer.OrdinalIgnoreCase);
+        foreach (var gruppo in codici.Where(CodiceValido).Distinct().Chunk(500))
+        {
+            using var comando = connessione.CreateCommand();
+            comando.Parameters.Add("@anno", SqlDbType.Char, 8).Value = anno;
+            var parametri = new List<string>(gruppo.Length);
+            foreach (var cf in gruppo)
+            {
+                string nome = "@cf" + parametri.Count;
+                comando.Parameters.Add(nome, SqlDbType.Char, 16).Value = cf;
+                parametri.Add(nome);
+            }
+            comando.CommandText = $"""
+                SELECT Cod_fiscale, CASE WHEN COUNT_BIG(*) = 1 THEN MIN(Id_Domanda) END
+                FROM dbo.Domanda
+                WHERE Anno_accademico = @anno AND Tipo_bando IN ('LZ', 'L2')
+                    AND Cod_fiscale IN ({string.Join(", ", parametri)})
+                GROUP BY Cod_fiscale
+                """;
+            using var reader = await comando.ExecuteReaderAsync();
+            while (await reader.ReadAsync())
+                domande.Add(reader.GetString(0).Trim(), reader.IsDBNull(1) ? null : reader.GetInt32(1));
+        }
+        return domande;
+    }
+
+    internal async Task<EsitoVerificaSerbenco> VerificaCodiceAsync(string cf, IReadOnlyDictionary<string, int?> domande)
+    {
+        if (!CodiceValido(cf))
+            return new(cf, false, "Verifica non avviata. Codice fiscale mancante o non valido.");
+        if (!domande.TryGetValue(cf, out int? idDomanda))
+            return new(cf, false, "Verifica non avviata. Nessuna domanda LZ/L2 per l’anno selezionato.");
+        if (idDomanda == null)
+            return new(cf, false, "Verifica non avviata. Più domande LZ/L2 per l’anno selezionato.");
+
         const string negato = "Verifica non avviata. Accesso all’API negato.";
         if (accessoNegato)
             return new(cf, false, negato);
@@ -66,7 +115,7 @@ internal sealed class VerificaSerbencoApi
         {
             using var form = new FormUrlEncodedContent(new Dictionary<string, string>
             {
-                ["idDomanda"] = idDomanda.ToString(CultureInfo.InvariantCulture)
+                ["idDomanda"] = idDomanda.Value.ToString(CultureInfo.InvariantCulture)
             });
             using var risposta = await client.PostAsync(endpoint, form);
             if (risposta.StatusCode is HttpStatusCode.Unauthorized or HttpStatusCode.Forbidden)

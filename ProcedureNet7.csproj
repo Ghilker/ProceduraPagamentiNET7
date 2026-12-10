@@ -43,7 +43,9 @@
 
   <ItemGroup>
     <InternalsVisibleTo Include="ProcedureNet7.Verifica.Tests" />
+    <InternalsVisibleTo Include="DomicilioVerificaSerbenco.Tests" />
     <InternalsVisibleTo Include="DrosoSoggiorno.Tests" />
+    <InternalsVisibleTo Include="VincitoriCi.Tests" />
     <Compile Remove="Tests\**\*.cs" />
     <Compile Remove="Tools\**\*.cs" />
     <None Remove="Moduli\Varie\ProceduraControlloTicket\ControlloTicketKeywords.json" />

@@ -10,12 +10,26 @@ namespace ProcedureNet7
         {
             Directory.CreateDirectory(folderPath);
             var mode = simulation ? "SIMULAZIONE" : "LAVORAZIONE";
-            var path = Path.Combine(folderPath, $"Lavorazione_Automatica_Domicilio_{academicYear}_{mode}_{DateTime.Now:yyyyMMdd_HHmmss}.csv");
+            var basePath = Path.Combine(folderPath, $"Lavorazione_Automatica_Domicilio_{academicYear}_{mode}_{DateTime.Now:yyyyMMdd_HHmmss}");
             var byId = results.ToDictionary(x => x.NumIstanza);
             var actionIndex = Array.IndexOf(IstanzaDomicilioReport.Headers, "AZIONE_ISTANZA");
             var reasonIndex = Array.IndexOf(IstanzaDomicilioReport.Headers, "MOTIVO_AZIONE");
             var officeIndex = Array.IndexOf(IstanzaDomicilioReport.Headers, "AZIONE_UFFICIO");
-            using var writer = new StreamWriter(path, false, new UTF8Encoding(true));
+            string path = basePath + ".csv";
+            FileStream file;
+            for (int suffix = 2; ; suffix++)
+            {
+                try
+                {
+                    file = new FileStream(path, FileMode.CreateNew, FileAccess.Write, FileShare.Read);
+                    break;
+                }
+                catch (IOException) when (File.Exists(path))
+                {
+                    path = $"{basePath}_{suffix}.csv";
+                }
+            }
+            using var writer = new StreamWriter(file, new UTF8Encoding(true));
             writer.WriteLine(string.Join(";", IstanzaDomicilioReport.Headers.Concat(new[]
             {
                 "MODALITA", "UTENTE_LAVORAZIONE", "CORREZIONI_PROPOSTE", "VALORI_ORIGINALI", "VALORI_DOCUMENTATI",
@@ -71,7 +85,7 @@ namespace ProcedureNet7
             "datascadenza" => "Scadenza proroga", _ => field
         };
 
-        private static string Escape(string value) => value.IndexOfAny(new[] { ';', '"', '\r', '\n' }) >= 0
+        internal static string Escape(string value) => value.IndexOfAny(new[] { ';', '"', '\r', '\n' }) >= 0
             ? $"\"{value.Replace("\"", "\"\"")}\"" : value;
     }
 }

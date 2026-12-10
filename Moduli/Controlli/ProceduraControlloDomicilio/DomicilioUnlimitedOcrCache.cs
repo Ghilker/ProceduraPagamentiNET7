@@ -20,7 +20,6 @@ namespace ProcedureNet7
         private static long _lastCleanupTicks;
         private readonly string _directory;
         private readonly byte[] _configuration;
-
         internal DomicilioUnlimitedOcrCache(string directory, string configuration)
         {
             _directory = directory;
@@ -32,8 +31,10 @@ namespace ProcedureNet7
             string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable("DOMICILIO_UNLIMITED_OCR_URL"))
                 ? Volatile.Read(ref _local).Value : null;
 
-        internal static void BeginRun() =>
+        internal static void BeginRun()
+        {
             Volatile.Write(ref _local, new Lazy<DomicilioUnlimitedOcrCache?>(ResolveLocal));
+        }
 
         private static DomicilioUnlimitedOcrCache? ResolveLocal()
         {

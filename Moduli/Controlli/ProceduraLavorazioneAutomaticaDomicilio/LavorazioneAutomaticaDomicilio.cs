@@ -21,9 +21,19 @@ namespace ProcedureNet7
                 args.Simulazione ? null : new DomicilioAutomaticProcessExecutor(CONNECTION!,
                     ReferenceEquals(_masterForm?.MainConnection, CONNECTION)
                         ? _masterForm?.MainConnectionString : CONNECTION?.ConnectionString));
-            OutputPath = DomicilioAutomaticReport.Export(requests, results, args.Simulazione, args.CartellaCsv, args.AnnoAccademico.Trim());
+            string anno = args.AnnoAccademico.Trim();
+            OutputPath = DomicilioAutomaticReport.Export(requests, results, args.Simulazione, args.CartellaCsv, anno);
+            string riepilogoVerifica = "";
+            if (!args.Simulazione)
+            {
+                string log = Path.ChangeExtension(OutputPath, "Verifica_Serbenco.csv");
+                Logger.LogInfo(99, $"Export istanze salvato in {OutputPath}. Avvio verifica SerbencoWEB. Log: {log}");
+                var (ok, nok) = VerificaDomiciliAccolti.EseguiAsync(requests, results, CONNECTION!, anno, log)
+                    .GetAwaiter().GetResult();
+                riepilogoVerifica = $". Verifica SerbencoWEB: OK {ok}, NOK {nok}. Log: {log}";
+            }
             Logger.LogInfo(100, $"{(args.Simulazione ? "Simulazione" : "Lavorazione")} completata. CSV: {OutputPath}. " +
-                string.Join("; ", results.GroupBy(x => x.Outcome).Select(x => $"{x.Key}: {x.Count()}")));
+                string.Join("; ", results.GroupBy(x => x.Outcome).Select(x => $"{x.Key}: {x.Count()}")) + riepilogoVerifica);
         }
     }
 }

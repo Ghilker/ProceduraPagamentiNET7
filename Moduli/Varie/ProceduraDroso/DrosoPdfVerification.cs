@@ -12,6 +12,7 @@ internal static class DrosoPdfVerification
         IReadOnlyList<DrosoDocument>? subset = null, DrosoDebugTrace? trace = null)
     {
         Task<(string? Url, string Message)>? service = null;
+        using var paddle = new DrosoPaddleOcr(token);
         var documents = (subset ?? session.Documents).Where(d => d.AppliedStatus.Length == 0).ToArray();
         try
         {
@@ -19,50 +20,63 @@ internal static class DrosoPdfVerification
             {
                 token.ThrowIfCancellationRequested();
                 var doc = documents[i];
-                doc.Fields = new(); doc.VerificationNote = ""; doc.RetryOcr = false; doc.MixedDocuments = false;
+                ResetVerification(doc);
+                progress.Report($"Verifica {i + 1}/{documents.Length} · allegato {doc.IdAllegato}");
                 trace?.WriteDocument(doc, "INIZIO VERIFICA");
-                if (!doc.AnalysisCompleted || doc.PdfUnreadable || doc.Error.Length > 0 || doc.Declaration == null && trace == null)
+                if (!doc.AnalysisCompleted || doc.PdfUnreadable || doc.Error.Length > 0 ||
+                    doc.Declaration == null && trace == null)
                 {
                     doc.VerificationNote = doc.Error.Length > 0 ? doc.Error : doc.Declaration == null
                         ? "Dichiarazione assente. Per i confronti occorre estrarre la pratica dal database."
                         : "Analisi del file non completata.";
-                    trace?.WriteDocument(doc, "VERIFICA NON ESEGUITA");
-                    continue;
                 }
-                progress.Report($"Verifica dati {i + 1}/{documents.Length} · allegato {doc.IdAllegato}");
-                doc.StatusUpdateNote = "";
-                byte[] bytes;
-                try { bytes = await File.ReadAllBytesAsync(doc.Path, token); }
-                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                else
                 {
-                    doc.VerificationNote = "PDF della sessione non disponibile. Eseguire una nuova estrazione.";
-                    trace?.Write($"ALLEGATO {doc.IdAllegato} · ERRORE PDF", ex.ToString());
-                    trace?.WriteDocument(doc, "ERRORE PDF");
-                    continue;
+                    doc.StatusUpdateNote = "";
+                    byte[]? bytes = null;
+                    try { bytes = await File.ReadAllBytesAsync(doc.Path, token); }
+                    catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                    {
+                        doc.VerificationNote = "PDF della sessione non disponibile. Eseguire una nuova estrazione.";
+                        trace?.Write($"ALLEGATO {doc.IdAllegato} · ERRORE PDF", ex.ToString());
+                    }
+                    if (bytes != null)
+                    {
+                        if (!Convert.ToHexString(SHA256.HashData(bytes)).Equals(doc.Sha256, StringComparison.OrdinalIgnoreCase))
+                            doc.VerificationNote = "PDF modificato dopo la classificazione. Eseguire una nuova estrazione.";
+                        else
+                            await Task.Run(() => ReadAsync(doc, bytes, () => service ??= CheckDrosoOcrAsync(progress), null,
+                                token, session.PermitReasons, trace, (number, image) => paddle.Read(number, image),
+                                () => paddle.LastError + (paddle.Diagnostics.Length > 0 ? "\n" + paddle.Diagnostics : ""),
+                                () => service = null, paddle.ReadOrientation), token);
+                    }
                 }
-                if (!Convert.ToHexString(SHA256.HashData(bytes)).Equals(doc.Sha256, StringComparison.OrdinalIgnoreCase))
-                {
-                    doc.VerificationNote = "PDF modificato dopo la classificazione. Eseguire una nuova estrazione.";
-                    trace?.WriteDocument(doc, "ERRORE PDF");
-                    continue;
-                }
-                await Task.Run(async () =>
-                {
-                    await ReadAsync(doc, bytes, () => service ??= DomicilioUnlimitedOcrRuntime.CheckAsync(progress), null, token, session.PermitReasons, trace);
-                }, token);
                 trace?.WriteDocument(doc, "ESITO VERIFICA");
-                if (doc.RetryOcr && service?.IsCompletedSuccessfully == true && service.Result.Url != null) service = null;
+                session.Save();
             }
         }
         finally { session.Save(); }
     }
 
-    internal static async Task ReadAsync(DrosoDocument doc, byte[] bytes, Func<Task<(string? Url, string Message)>> endpoint,
-        HttpClient? client, CancellationToken token, IReadOnlyList<string>? permitReasons = null, DrosoDebugTrace? trace = null)
+    private static async Task<(string? Url, string Message)> CheckDrosoOcrAsync(IProgress<string> progress)
     {
-        var pages = new List<DrosoPage>();
-        bool incompleteOcr = false;
-        doc.Fields = new(); doc.VerificationNote = ""; doc.RetryOcr = false; doc.MixedDocuments = false;
+        var service = await DomicilioUnlimitedOcrRuntime.CheckAsync(progress).ConfigureAwait(false);
+        if (service.Url == null) return service;
+        var endpoint = DomicilioUnlimitedOcr.GetEndpoint(service.Url);
+        if (endpoint != null && await DomicilioUnlimitedOcr.IsOfficialFilterEnabledAsync(endpoint).ConfigureAwait(false)) return service;
+        return (null, "Il server Unlimited-OCR non conferma il filtro antiripetizione ufficiale. Riavviare il servizio con il filtro abilitato e riprovare.");
+    }
+
+    internal static async Task ReadAsync(DrosoDocument doc, byte[] bytes, Func<Task<(string? Url, string Message)>> endpoint,
+        HttpClient? client, CancellationToken token, IReadOnlyList<string>? permitReasons = null, DrosoDebugTrace? trace = null,
+        Func<int, byte[], DrosoPaddlePage?>? readPaddle = null, Func<string>? paddleError = null, Action? serviceFailed = null,
+        Func<byte[], DrosoPageOrientation?>? readOrientation = null)
+    {
+        ResetVerification(doc);
+        var unlimited = new List<DrosoPage>();
+        var paddle = new List<DrosoPage>();
+        var reliablePaddlePages = new HashSet<int>();
+        var incomplete = new List<int>();
         try
         {
             using var input = new MemoryStream(bytes, false);
@@ -73,73 +87,106 @@ internal static class DrosoPdfVerification
                 doc.VerificationNote = "Numero di pagine diverso dall'analisi visiva o non gestito.";
                 return;
             }
-            DomicilioPdfOcr? ocr = null;
-            try
+
+            using var renderer = new DomicilioPdfOcr(bytes, count, null, null, null, token);
+            (string? Url, string Message)? service = null;
+            bool expiryRegionAvailable = doc.DeclaredLabel == "PASSAPORTO" && doc.ClassificationMatches;
+            bool allowPermitOpticalTail = count == 1 && doc.DeclaredLabel == "PERMESSO_SOGGIORNO" && doc.ClassificationMatches;
+            bool senderRegionAvailable = doc.DeclaredLabel == "RICEVUTA" && doc.ClassificationMatches;
+            for (int number = 1; number <= count; number++)
             {
-                for (int n = 1; n <= count; n++)
+                token.ThrowIfCancellationRequested();
+                var page = pdf.GetPage(number);
+                string native = "";
+                bool needsOcr = true;
+                try
                 {
-                    token.ThrowIfCancellationRequested();
-                    var page = pdf.GetPage(n);
-                    string native = "";
-                    bool fromOcr;
-                    try
-                    {
-                        var strategy = new PageText(page.GetCropBox());
-                        native = PdfTextExtractor.GetTextFromPage(page, strategy);
-                        fromOcr = strategy.RequiresRendering || string.IsNullOrWhiteSpace(native) || page.GetAnnotsSize() != 0 ||
-                            page.GetResources().GetResource(PdfName.ExtGState) != null ||
-                            pdf.GetCatalog().GetPdfObject().ContainsKey(PdfName.OCProperties);
-                    }
-                    catch (Exception ex) when (ex is not OperationCanceledException and not OutOfMemoryException)
-                    {
-                        // Missing fonts or malformed text streams need not make the rendered page unreadable.
-                        trace?.Write($"ALLEGATO {doc.IdAllegato} · PAGINA {n} · ERRORE TESTO PDF", ex.ToString());
-                        native = "";
-                        fromOcr = true;
-                    }
-                    trace?.Write($"ALLEGATO {doc.IdAllegato} · PAGINA {n} · TESTO PDF", native);
-                    if (fromOcr)
-                    {
-                        if (ocr == null)
-                        {
-                            var service = await endpoint().WaitAsync(token);
-                            if (service.Url == null)
-                            {
-                                doc.RetryOcr = true; doc.VerificationNote = service.Message;
-                                return;
-                            }
-                            ocr = new DomicilioPdfOcr(bytes, count, service.Url, client, null, token,
-                                trace == null ? null : message => trace.Write($"ALLEGATO {doc.IdAllegato} · OCR", message),
-                                retryIncompletePages: true);
-                        }
-                        var read = ocr.ReadPage(n);
-                        trace?.Write($"ALLEGATO {doc.IdAllegato} · PAGINA {n} · TESTO OCR",
-                            (read.Warning == null ? "" : "AVVISO: " + read.Warning + Environment.NewLine) + read.Text);
-                        if (read.Warning != null || string.IsNullOrWhiteSpace(read.Text))
-                        {
-                            incompleteOcr = true;
-                            doc.RetryOcr |= DomicilioUnlimitedOcr.IsServiceFailure(read.Warning);
-                            if (doc.VerificationNote.Length == 0)
-                                doc.VerificationNote = $"Pagina {n} · {read.Warning ?? "Testo illeggibile."}";
-                            continue;
-                        }
-                        native = read.Text;
-                    }
-                    pages.Add(new(n, native, fromOcr));
+                    var strategy = new PageText(page.GetCropBox());
+                    native = PdfTextExtractor.GetTextFromPage(page, strategy);
+                    needsOcr = strategy.RequiresRendering || string.IsNullOrWhiteSpace(native) || page.GetAnnotsSize() != 0 ||
+                        page.GetResources().GetResource(PdfName.ExtGState) != null ||
+                        pdf.GetCatalog().GetPdfObject().ContainsKey(PdfName.OCProperties);
                 }
+                catch (Exception ex) when (ex is not OperationCanceledException and not OutOfMemoryException)
+                {
+                    trace?.Write($"ALLEGATO {doc.IdAllegato} · PAGINA {number} · ERRORE TESTO PDF", ex.ToString());
+                }
+                trace?.Write($"ALLEGATO {doc.IdAllegato} · PAGINA {number} · TESTO PDF", native);
+                if (!needsOcr)
+                {
+                    var text = new DrosoPage(number, native);
+                    unlimited.Add(text);
+                    paddle.Add(text);
+                    continue;
+                }
+
+                service ??= await endpoint().WaitAsync(token);
+                var read = DrosoPageOcr.Read(number, renderer.RenderPagePng, service.Value.Url ?? "", client,
+                    (n, image) =>
+                    {
+                        if (readPaddle == null) return null;
+                        trace?.Write($"ALLEGATO {doc.IdAllegato} · PAGINA {n} · PADDLE OCR · INIZIO", "");
+                        try { return readPaddle(n, image); }
+                        finally { trace?.Write($"ALLEGATO {doc.IdAllegato} · PAGINA {n} · PADDLE OCR · FINE", ""); }
+                    },
+                    paddleError, token, trace == null ? null : message => trace.Write($"ALLEGATO {doc.IdAllegato} · OCR", message),
+                    readOrientation, expiryRegionAvailable, allowPermitOpticalTail, senderRegionAvailable);
+                if (read.ExpiryRegionRead) expiryRegionAvailable = false;
+                if (read.SenderRegionRead) senderRegionAvailable = false;
+                if (service.Value.Url == null || DomicilioUnlimitedOcr.IsServiceFailure(read.Warning)) serviceFailed?.Invoke();
+                trace?.Write($"ALLEGATO {doc.IdAllegato} · PAGINA {number} · TESTO OCR",
+                    (read.Warning == null ? "" : "AVVISO: " + read.Warning + Environment.NewLine) + read.Text);
+                if (read.Warning == null && !read.Truncated && !string.IsNullOrWhiteSpace(read.Text))
+                    unlimited.Add(new(number, read.Text, true, VerifiedPrintedPassportExpiry: read.VerifiedPrintedPassportExpiry));
+                else
+                    incomplete.Add(number);
+                if (read.Paddle is { } secondary && !string.IsNullOrWhiteSpace(secondary.Text))
+                {
+                    paddle.Add(new(number, secondary.Text, true, secondary, read.VerifiedPrintedPassportExpiry,
+                        read.VerifiedReceiptGivenName));
+                    if (secondary.PredominantlyUnrecognized)
+                    {
+                        trace?.Write($"ALLEGATO {doc.IdAllegato} · PAGINA {number} · OCR PARZIALE",
+                            "PaddleOCR non ha riconosciuto in modo attendibile la maggior parte delle aree rilevate.");
+                        if (!incomplete.Contains(number)) incomplete.Add(number);
+                        if (doc.DeclaredLabel == "PERMESSO_SOGGIORNO" && DrosoPaddleLayout.HasOnlySmallUnrecognizedAreas(secondary) &&
+                            DrosoFieldVerification.VerifiedResidenceCardNumber(secondary.Text) != null)
+                        {
+                            reliablePaddlePages.Add(number);
+                            trace?.Write($"ALLEGATO {doc.IdAllegato} · PAGINA {number} · RISCONTRO ZONA OTTICA",
+                                "Controlli TD1 validi. Le aree residue sono piccole rispetto alle righe riconosciute.");
+                        }
+                    }
+                    else reliablePaddlePages.Add(number);
+                }
+                else if (!incomplete.Contains(number))
+                    incomplete.Add(number);
             }
-            finally { ocr?.Dispose(); }
+            token.ThrowIfCancellationRequested();
+            DrosoDocumentCheck.Evaluate(doc, unlimited, paddle, incomplete, permitReasons, reliablePaddlePages);
+            if (service is { Url: null } failed && !doc.MixedDocuments)
+            {
+                doc.RetryOcr = true;
+                doc.VerificationNote = failed.Message;
+            }
         }
         catch (Exception ex) when (ex is not OperationCanceledException and not OutOfMemoryException)
         {
+            ResetVerification(doc);
             trace?.Write($"ALLEGATO {doc.IdAllegato} · ERRORE", ex.ToString());
             doc.VerificationNote = "PDF non verificabile: " + ex.Message;
-            return;
         }
-        token.ThrowIfCancellationRequested();
-        doc.MixedDocuments = DrosoFieldVerification.ContainsMixedDocuments(pages);
-        if (incompleteOcr && !doc.MixedDocuments) doc.RetryOcr = true;
-        doc.Fields = DrosoFieldVerification.Compare(doc, pages, permitReasons);
+    }
+
+    private static void ResetVerification(DrosoDocument doc)
+    {
+        doc.Fields = new();
+        doc.VerificationNote = "";
+        doc.RetryOcr = false;
+        doc.MixedDocuments = false;
+        doc.WrongCategory = false;
+        doc.NonSubstituteSlip = false;
+        doc.WrongCategoryWithUnreadablePages = false;
     }
 
     // A passport photograph, scanned body or hidden text layer requires reading the

@@ -1,5 +1,4 @@
 using System.Data;
-using System.Net.Http;
 
 namespace ProcedureNet7;
 
@@ -71,16 +70,12 @@ internal sealed class FormVerificaSerbencoWebDaExcel : Form
             occupato = true;
             master.FormClosing += AttendiVerifica;
             Enabled = false;
-            using var client = new HttpClient(new HttpClientHandler { AllowAutoRedirect = false, UseCookies = false })
-            {
-                Timeout = TimeSpan.FromMinutes(2),
-                MaxResponseContentBufferSize = 32768
-            };
+            using var client = VerificaSerbencoApi.CreaClient();
             var api = VerificaSerbencoApi.DaAmbiente(client, connessione);
             string ingresso = sorgente.Text;
             stato.Text = "Lettura dell’elenco e ricerca delle domande…";
             var codici = await Task.Run(() => VerificaSerbencoExcel.LeggiCodici(ingresso));
-            var domande = await VerificaSerbencoExcel.LeggiDomandeAsync(connessione, aa, codici);
+            var domande = await VerificaSerbencoApi.LeggiDomandeAsync(connessione, aa, codici);
             using var dialog = new SaveFileDialog
             {
                 Title = "Scegliere un nuovo file per gli esiti e avviare la Verifica",

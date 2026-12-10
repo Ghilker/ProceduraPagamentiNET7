@@ -151,11 +151,25 @@ namespace ProcedureNet7
         internal static string BuildMessage(IReadOnlyList<DrosoDocument> documents)
         {
             var parts = new List<string>();
-            var rejected = documents.Where(d => d.AppliedStatus == "04" || d.AppliedStatus.Length == 0 && d.ProposedStatus == "04").ToArray();
+            var rejected = documents.Where(d => d.MixedDocuments && (d.AppliedStatus == "04" || d.AppliedStatus.Length == 0 && d.ProposedStatus == "04")).ToArray();
             if (rejected.Length > 0)
             {
                 string attachments = string.Join(", ", rejected.Select(d => $"{d.CategoriaCaricata} (allegato {d.IdAllegato})").Distinct());
                 parts.Add($"Gli allegati interessati sono {attachments}. {MessageText}");
+            }
+            foreach (var document in documents.Where(d => d.WrongCategory && !d.MixedDocuments &&
+                (d.AppliedStatus == "04" || d.AppliedStatus.Length == 0 && d.ProposedStatus == "04")))
+            {
+                string action = document.AppliedStatus == "04" ? "è stato respinto" : "sarà respinto";
+                if (document.NonSubstituteSlip)
+                    parts.Add($"Il file caricato (allegato {document.IdAllegato}) contiene un tagliando della Questura che non sostituisce la copia del permesso di soggiorno; il file {action}. " +
+                        "Carica in un file dedicato la copia del permesso di soggiorno nella sezione Permesso di soggiorno.");
+                else if (document.WrongCategoryWithUnreadablePages)
+                    parts.Add($"Il file (allegato {document.IdAllegato}) caricato nella sezione {document.CategoriaCaricata} contiene un documento {document.CategoriaProposta}; il file {action}. " +
+                        $"Carica ogni tipologia di documento in un file separato nella sezione corrispondente e carica il documento richiesto nella sezione {document.CategoriaCaricata}.");
+                else
+                    parts.Add($"Il documento {document.CategoriaProposta} (allegato {document.IdAllegato}) caricato nella sezione {document.CategoriaCaricata} {action}. " +
+                        $"Ricarica il documento nella sezione {document.CategoriaProposta} e carica il documento richiesto nella sezione {document.CategoriaCaricata}.");
             }
             foreach (var document in documents.Where(d => d.AppliedStatus == "05" || d.AppliedStatus.Length == 0 && d.ProposedStatus == "05"))
             {
@@ -173,8 +187,8 @@ namespace ProcedureNet7
 
         internal static string? UnavailableReason(DrosoSession session, DrosoDocument document)
         {
-            if (document.AppliedStatus == "04" && !document.MixedDocuments)
-                return "Il rifiuto non riguarda documenti di tipo diverso nello stesso file.";
+            if (document.AppliedStatus == "04" && !document.MixedDocuments && !document.WrongCategory)
+                return "Il motivo del rifiuto non prevede una comunicazione automatica.";
             if (document.AppliedStatus == "05" && !document.Fields.Any(f => f.Esito == DrosoFieldOutcome.DaRettificare && !string.IsNullOrEmpty(f.ValoreArchivio)))
                 return "Nessuna rettifica salvata da comunicare.";
             if (session.Version != 1 || string.IsNullOrWhiteSpace(session.SourceServer)

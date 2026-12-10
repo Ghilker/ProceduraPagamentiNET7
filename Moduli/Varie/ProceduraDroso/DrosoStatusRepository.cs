@@ -94,7 +94,7 @@ namespace ProcedureNet7
                             document.AppliedStatus = result.CurrentStatus;
                             document.AppliedStatusId = result.CurrentStatusId;
                             document.AppliedAt = result.StatusDate;
-                            document.StatusUpdateNote = result.CurrentStatus == "04" ? "04 — Respinto: più tipologie di documento nello stesso file."
+                            document.StatusUpdateNote = result.CurrentStatus == "04" ? "04 — Respinto. " + document.StatusReason
                                 : document.Fields.Any(f => f.Esito == DrosoFieldOutcome.DaRettificare)
                                 ? "05 — Validato con rettifiche registrate." : "05 — Validato dopo il confronto dei dati.";
                             applied++;
@@ -191,7 +191,7 @@ IF @attachmentMatches=1 AND @currentStatus='01'
 BEGIN
     SET @statusDate=GETDATE();
     IF @statusDate<DATEADD(millisecond,4,@currentDate) SET @statusDate=DATEADD(millisecond,4,@currentDate);
-    IF @status='04' OR @category<>'01' OR @passportExpiry>=CONVERT(date,@statusDate)
+    IF @status='04' OR @category<>'01' OR @passportExpiry IS NOT NULL
     BEGIN
         " + corrections + @"
         UPDATE dbo.STATUS_ALLEGATI SET data_fine_validita=@statusDate WHERE Id_STATUS_ALLEGATI=@currentId;
@@ -216,7 +216,7 @@ SELECT @applied AS Applied,@statusDate AS StatusDate,@currentId AS CurrentStatus
             command.Parameters.Add("@passportExpiry", SqlDbType.Date).Value = (object?)document.PassportExpiry ?? DBNull.Value;
             command.Parameters.Add("@status", SqlDbType.Char, 2).Value = document.ProposedStatus;
             command.Parameters.Add("@rejectionReason", SqlDbType.VarChar, 50).Value = document.ProposedStatus == "04"
-                ? "Documenti diversi nello stesso file" : DBNull.Value;
+                ? document.MixedDocuments ? "Documenti diversi nello stesso file" : "Tipologia documento non corrispondente" : DBNull.Value;
             command.Parameters.Add("@category", SqlDbType.VarChar, 2).Value = document.Declaration!.CategoryCode!.Trim();
             command.Parameters.Add("@permitType", SqlDbType.VarChar, 2).Value = (object?)document.Declaration.PermitType ?? DBNull.Value;
             command.Parameters.Add("@effectivePermitType", SqlDbType.VarChar, 2).Value = (object?)
@@ -263,7 +263,6 @@ SELECT @applied AS Applied,@statusDate AS StatusDate,@currentId AS CurrentStatus
                     expression = "(SELECT Cod_Motivo" + from + ")";
                 }
                 assignments.Add(column + "=" + expression);
-                if (field.Campo == Permit && value is "02" or "03") assignments.Add("Data_scadenza=NULL");
             }
             if (assignments.Count == 0) return "";
             return reasonGuard + "\nUPDATE dbo.Specifiche_permesso_soggiorno SET " + string.Join(", ", assignments) +

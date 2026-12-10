@@ -32,6 +32,8 @@ bld/
 [Oo]ut/
 [Ll]og/
 [Ll]ogs/
+[Tt]ests/
+[Ww]ork/
 
 # Visual Studio 2015/2017 cache/options directory
 .vs/
@@ -372,6 +374,11 @@ work/auto-domicilio-*/
 work/domicilio-*.log
 
 # Local large binaries and model files
+/work/droso-paddle-venv/
 /work/DomicilioOcrSingleFile/DomicilioPdfOcr.exe
 /work/domicilio-cf-comuni-replay/host-baseline/runtimes/win-x64/native/OpenCvSharpExtern.dll
 /work/domicilio-estrazione-migliorata/DrosoAssets/brain/visual-graph.pt
+
+# Generated output and simulation artifacts
+/output/
+/outputs/

@@ -413,7 +413,8 @@ namespace ProcedureNet7
             StartDebugIfEnabled();
             foreach (var document in session.Documents.Where(d => d.AppliedStatus.Length == 0))
             {
-                document.Fields = new(); document.VerificationNote = ""; document.RetryOcr = false; document.MixedDocuments = false; document.StatusUpdateNote = "";
+                document.Fields = new(); document.VerificationNote = ""; document.RetryOcr = false; document.MixedDocuments = false; document.WrongCategory = false; document.WrongCategoryWithUnreadablePages = false; document.StatusUpdateNote = "";
+                document.NonSubstituteSlip = false;
             }
             await DrosoProcessClient.AnalyzeAsync(DrosoRuntime.AssetsDirectory, session, Progress(), ct, debugTrace);
             await DrosoPdfVerification.AnalyzeAsync(session, Progress(), ct, trace: debugTrace);

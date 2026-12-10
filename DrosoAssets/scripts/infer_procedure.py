@@ -1,5 +1,6 @@
 """Inference owned by ProcedureNet7: immutable bundled model, JSON progress on stdout."""
 import hashlib
+import ctypes
 import json
 import os
 from pathlib import Path
@@ -11,11 +12,12 @@ import sys
 import time
 import traceback
 from concurrent.futures import ThreadPoolExecutor, as_completed
-from threading import Event
-from PIL import Image, UnidentifiedImageError
+from threading import Event, Lock
+from PIL import Image, ImageChops, ImageStat, UnidentifiedImageError
 
 PREPARATION_WORKERS = 4
-RENDER_VERSION = "poppler-2000-png-strict-v2"
+RENDER_VERSION = "poppler-2000-png-verified-v3"
+PDFIUM_LOCK = Lock()
 
 
 class UnreadablePdfError(ValueError):
@@ -114,6 +116,87 @@ def native(command, check_cancel, timeout):
                 process.wait()
 
 
+def verify_with_pdfium(pdf, rasters, check_cancel):
+    """Accept a recoverable stream error only when both renderers agree page by page."""
+    if os.name != "nt":
+        return False
+    native_dir = Path(__file__).resolve().parents[2] / "runtimes" / ("win-x64" if ctypes.sizeof(ctypes.c_void_p) == 8 else "win-x86") / "native"
+    library = native_dir / "pdfium.dll"
+    if not library.is_file():
+        return False
+    with PDFIUM_LOCK:
+        dll_dir = os.add_dll_directory(str(native_dir))
+        try:
+            lib = ctypes.CDLL(str(library))
+            ptr, integer, floating = ctypes.c_void_p, ctypes.c_int, ctypes.c_float
+            def api(name, result, *args):
+                function = getattr(lib, name)
+                function.restype, function.argtypes = result, list(args)
+                return function
+            api("FPDF_InitLibrary", None)()
+            load = api("FPDF_LoadMemDocument", ptr, ptr, integer, ctypes.c_char_p)
+            count = api("FPDF_GetPageCount", integer, ptr)
+            load_page = api("FPDF_LoadPage", ptr, ptr, integer)
+            close_page = api("FPDF_ClosePage", None, ptr)
+            close_doc = api("FPDF_CloseDocument", None, ptr)
+            create = api("FPDFBitmap_Create", ptr, integer, integer, integer)
+            fill = api("FPDFBitmap_FillRect", None, ptr, integer, integer, integer, integer, ctypes.c_ulong)
+            render = api("FPDF_RenderPageBitmap", None, ptr, ptr, integer, integer, integer, integer, integer, integer)
+            stride = api("FPDFBitmap_GetStride", integer, ptr)
+            buffer_ptr = api("FPDFBitmap_GetBuffer", ptr, ptr)
+            destroy = api("FPDFBitmap_Destroy", None, ptr)
+            source = pdf.read_bytes()
+            memory = ctypes.create_string_buffer(source)
+            doc = load(memory, len(source), None)
+            if not doc:
+                return False
+            try:
+                if count(doc) != len(rasters):
+                    return False
+                for index, raster in enumerate(rasters):
+                    check_cancel()
+                    with Image.open(raster) as poppler:
+                        poppler.load()
+                        width, height = poppler.size
+                        if width < 1 or height < 1 or width * height > 20_000_000:
+                            return False
+                        page = load_page(doc, index)
+                        if not page:
+                            return False
+                        bitmap = None
+                        try:
+                            bitmap = create(width, height, 0)
+                            if not bitmap:
+                                return False
+                            fill(bitmap, 0, 0, width, height, 0xffffffff)
+                            render(bitmap, page, 0, 0, width, height, 0, 0)
+                            row_bytes = stride(bitmap)
+                            address = buffer_ptr(bitmap)
+                            if not address or row_bytes < width * 4:
+                                return False
+                            pixels = ctypes.string_at(address, row_bytes * height)
+                            pdfium = Image.frombytes("RGB", (width, height), pixels, "raw", "BGRX", row_bytes, 1)
+                            left = poppler.convert("L").resize((512, 512))
+                            right = pdfium.convert("L").resize((512, 512))
+                            difference = ImageChops.difference(left, right)
+                            if ImageStat.Stat(difference).mean[0] > 7 or any(
+                                ImageStat.Stat(difference.crop((x, y, x + 32, y + 32))).mean[0] > 40
+                                for x in range(0, 512, 32) for y in range(0, 512, 32)):
+                                return False
+                            if any(ImageStat.Stat(difference.crop((x, y, x + 16, y + 16))).mean[0] > 50
+                                   for x in range(0, 512, 16) for y in range(0, 512, 16)):
+                                return False
+                        finally:
+                            if bitmap:
+                                destroy(bitmap)
+                            close_page(page)
+                return True
+            finally:
+                close_doc(doc)
+        finally:
+            dll_dir.close()
+
+
 def prepare(original, digest, root, poppler, check_cancel):
     check_cancel()
     if sha256(original) != digest:
@@ -151,11 +234,27 @@ def prepare(original, digest, root, poppler, check_cancel):
     # Poppler's PNG writer is expensive. Its RGB raster is identical in PPM;
     # Pillow encodes it losslessly much faster, preserving the existing cache format.
     try:
-        native([str(poppler / "pdftoppm.exe"), "-f", "1", "-l", str(pages), "-forcenum", "-scale-to", "2000",
-                str(pdf), str(images_directory / "page")], check_cancel, 120 * pages)
+        recovered_error = None
+        try:
+            native([str(poppler / "pdftoppm.exe"), "-f", "1", "-l", str(pages), "-forcenum", "-scale-to", "2000",
+                    str(pdf), str(images_directory / "page")], check_cancel, 120 * pages)
+        except UnreadablePdfError as error:
+            diagnostic = str(error).removeprefix("PDF non leggibile: ")
+            if not diagnostic or any(not re.fullmatch(r"Syntax Error(?: \(\d+\))?: Bad block header in flate stream", line.strip())
+                                     for line in diagnostic.splitlines()):
+                raise
+            recovered_error = error
         rasters = sorted(images_directory.glob("page-*.ppm"), key=lambda path: int(path.stem.rsplit("-", 1)[1]))
         if [int(path.stem.rsplit("-", 1)[1]) for path in rasters] != list(range(1, pages + 1)):
             raise UnreadablePdfError("rendering delle pagine incompleto")
+        if recovered_error is not None:
+            try:
+                verified = verify_with_pdfium(pdf, rasters, check_cancel)
+            except (OSError, ValueError, AttributeError, OverflowError):
+                verified = False
+            if not verified:
+                raise recovered_error
+            emit("Rendering PDF verificato", message=f"{original.name}: pagine Poppler confrontate con PDFium")
         for raster in rasters:
             check_cancel()
             direct_path(raster)

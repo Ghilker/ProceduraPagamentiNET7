@@ -238,14 +238,14 @@ namespace ProcedureNet7
                 string excelFile = TicketClosureWorkbook.Export(closureReview, directoryPath);
                 Logger.LogInfo(null, $"File Excel pronto: {excelFile}");
 
+                Logger.LogInfo(null, "Avvio creazione file Excel semplificato per invio mail");
+                string mailExcelFile = TicketWorkbookExporter.ExportMailAttachment(
+                    tickets,
+                    directoryPath);
+                Logger.LogInfo(null, $"File Excel per mail pronto: {mailExcelFile}");
+
                 if (_sendMail)
                 {
-                    Logger.LogInfo(null, "Avvio creazione file Excel semplificato per invio mail");
-                    string mailExcelFile = TicketWorkbookExporter.ExportMailAttachment(
-                        tickets,
-                        directoryPath);
-                    Logger.LogInfo(null, $"File Excel per mail pronto: {mailExcelFile}");
-
                     Logger.LogInfo(null, "Avvio preparazione dei destinatari email");
                     List<string> toEmails = new();
                     List<string> ccEmails = new();

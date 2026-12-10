@@ -102,6 +102,7 @@ exec .venv/bin/python -m sglang.launch_server \
     --mem-fraction-static 0.7 \
     --max-running-requests 4 \
     --max-prefill-tokens 2048 \
+    --enable-custom-logit-processor \
     --enable-streaming-session \
     --disable-radix-cache \
     --mm-preprocess-cache-size-mb 0 \

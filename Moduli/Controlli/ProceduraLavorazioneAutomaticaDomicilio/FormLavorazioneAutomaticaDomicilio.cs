@@ -40,7 +40,7 @@ namespace ProcedureNet7
             _useOcr.CheckedChanged += (_, _) => _useUnlimitedOcr.Enabled = _useOcr.Checked;
             layout.Controls.Add(new Label
             {
-                Text = "La simulazione mostra gli accoglimenti e le correzioni documentate proposte.\nIn lavorazione, le correzioni idonee vengono applicate insieme all'accoglimento.\nSolo le istanze libere e interamente verificabili vengono lavorate. Risultati in CSV.",
+                Text = "La simulazione mostra gli accoglimenti e le correzioni documentate proposte.\nIn lavorazione, le correzioni idonee vengono applicate insieme all'accoglimento.\nSolo le istanze libere e interamente verificabili vengono lavorate.\nAl termine della lavorazione, SerbencoWEB verifica ogni studente con istanze accolte.\nIl log OK/NOK è salvato nella stessa cartella del CSV delle istanze.",
                 AutoSize = true, Margin = new Padding(0, 0, 0, 20)
             });
             _run.Click += Run;
